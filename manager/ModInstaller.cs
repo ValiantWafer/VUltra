@@ -73,8 +73,22 @@ public class ModInstaller(string gameDir)
     /// <summary>Reads the "force Wisp Curse for everyone" host toggle ([backgrounds] force_wisp_curse). Default off.</summary>
     public bool ReadForceWispCurse() => ReadBool("backgrounds", "force_wisp_curse");
 
+    /// <summary>Reads the damage each curse wisp hit deals ([backgrounds] wisp_damage). Default 5000.</summary>
+    public int ReadWispDamage() => ReadInt("backgrounds", "wisp_damage", 5000);
+
+    /// <summary>Reads the flat wisp damage added per loop completed ([loop] wisp_damage_per_loop). Default 20.</summary>
+    public int ReadWispDamagePerLoop() => ReadInt("loop", "wisp_damage_per_loop", 20);
+
     /// <summary>Reads the New Game Plus / looping toggle ([loop] new_game_plus). Default off.</summary>
     public bool ReadLoop() => ReadBool("loop", "new_game_plus");
+
+    /// <summary>Reads one of the loop carry-over toggles ([loop] loop_reset_shop, loop_reset_shrines, loop_keep_fairies, loop_lose_gold).</summary>
+    public bool ReadLoopOption(string key) => ReadBool("loop", key);
+
+    /// <summary>Reads the gentler Shackled / Scholar shrine break toggle ([npc] gentle_shrine_break). Default off.</summary>
+    public bool ReadGentleShrineBreak() => ReadBool("npc", "gentle_shrine_break");
+    /// <summary>Reads the Thor's Hammer fix ([player] fix_thor_hammer). Default on.</summary>
+    public bool ReadFixThorHammer() => ReadBool("player", "fix_thor_hammer");
 
     /// <summary>Reads the starting difficulty tier ([loop] start_difficulty): 1=normal, 2=first loop (NG+), 3+ extra scaling. Default 2.</summary>
     public int ReadStartDifficulty() => ReadInt("loop", "start_difficulty", 2);
@@ -157,6 +171,8 @@ public class ModInstaller(string gameDir)
 
     /// <summary>Reads the mage Wand-skill-tree toggle ([mage] wand_skill_tree). Default off.</summary>
     public bool ReadMageWandTree() => ReadBool("mage", "wand_skill_tree");
+    /// <summary>Reads the keep-Enchant-buffs-at-the-campfire toggle ([mage] keep_enchants_at_campfire). Default on.</summary>
+    public bool ReadMageKeepEnchants() => ReadBool("mage", "keep_enchants_at_campfire");
 
     /// <summary>Reads the mage random-Wand-weapon toggle ([mage] random_wand_weapon). Default off.</summary>
     public bool ReadMageRandomWand() => ReadBool("mage", "random_wand_weapon");

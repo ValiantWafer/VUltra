@@ -26,12 +26,15 @@ public class MainForm : Form
     CheckBox _loopCheck = null!;
     NumericUpDown _startDiffNum = null!;   // tier a fresh run begins at (1=normal, 2=first loop/NG+, ...)
     CheckBox _forceWispCheck = null!;   // force the Wisp Curse floor effect for everyone (host)
+    NumericUpDown _wispDamageNum = null!;  // damage each curse wisp hit deals (host)
+    NumericUpDown _wispDamagePerLoopNum = null!;  // flat wisp damage added per loop completed (host)
     ComboBox _fairyCombo = null!;       // caged-fairy mode: 0=Default, 1=None, 2=All levels
     CheckBox _fairyStackCheck = null!;  // stack campfire fairy blessings (+5 HP per fairy, not per biome)
     NumericUpDown _fairyHealNum = null!;// HP each fairy adds at the campfire (vanilla 5)
     CheckBox _mageWandTreeCheck = null!;   // mage: Wand skill tree instead of Rod
     CheckBox _mageRandomWandCheck = null!; // mage: random Wand weapon instead of Rod
     CheckBox _mageWandZeroCheck = null!;   // mage: starting wand begins at 0 charges
+    CheckBox _mageKeepEnchCheck = null!;   // mage: Enchant self-buffs survive the campfire
     CheckBox _startPointsCheck = null!, _startRegensCheck = null!, _startBooksCheck = null!;  // Debug: start kit
     // Debug: start with one of each weapon in a category (ini key start_weapons_<category>).
     static readonly (string Cat, string Label)[] WeaponKitCats = {
@@ -39,6 +42,9 @@ public class MainForm : Form
         ("axes", "Axes"), ("fists", "Fist weapons"), ("bows", "Bows + arrows"),
         ("wands", "Wands"), ("rods", "Rods"), ("special", "Special") };
     readonly Dictionary<string, CheckBox> _weaponKitChecks = new();
+    // Looping carry-over toggles, by ini key ([loop] section).
+    static readonly string[] LoopOptionKeys = { "loop_reset_shop", "loop_reset_shop_size", "loop_reset_shrines", "loop_keep_fairies", "loop_lose_gold" };
+    readonly Dictionary<string, CheckBox> _loopOptChecks = new();
     CheckBox _debugCheck = null!;       // dev tools: enables F11 warp + reveals the target dropdown
     Label _warpLabel = null!;
     ComboBox _warpCombo = null!;        // F11 warp target floor (0..12)
@@ -52,7 +58,9 @@ public class MainForm : Form
     NumericUpDown _spawnSpreadNum = null!;  // +% per loop: spread more distinct enemies across the level
     NumericUpDown _spawnSpreadStartsNum = null!; // loop number the SPREAD increase begins at
     NumericUpDown _spawnSpreadMaxNum = null!;    // cap on the escalated spread (0 = no cap)
+    CheckBox _gentleShrineCheck = null!;         // breaking a Shackled / Scholar shrine costs 8 / 30 favor
     CheckBox _cursedBombCheck = null!;           // each player spawns with a permanently-cursed bomb
+    CheckBox _fixThorCheck = null!;              // Thor's Hammer: club tree + lightning on every hit
     CheckBox _randWeaponCheck = null!;           // Random class: start weapon = first weapon skill tree
     CheckBox _randNoTreeCheck = null!;           // Random class with no weapon tree: default weapon (off = fists)
     CheckBox _randArcheryCheck = null!;          // Random class with Archery tree: also get a bow + 30 arrows
@@ -239,8 +247,20 @@ public class MainForm : Form
             Tip(_loopStartCombo, loopStartTip);
             body.Controls.Add(_loopStartCombo);
 
+            // What carries over into the next loop.
+            int optY = loopStartY + rowH;
+            foreach (var key in LoopOptionKeys)
+            {
+                var cb = new CheckBox { Text = IniDocs.Title(key).TrimEnd(':'), AutoSize = true, ForeColor = Fg,
+                    Location = new Point(subX, optY), FlatStyle = FlatStyle.Flat };
+                Tip(cb, IniDocs.Desc(key));
+                body.Controls.Add(cb);
+                _loopOptChecks[key] = cb;
+                optY += rowH - 6;
+            }
+
             // (2) SPREAD block: more DISTINCT spawns across the level.
-            int spreadStartY = loopStartY + rowH + 6;
+            int spreadStartY = optY + 6;
             string spreadStartTip = IniDocs.Desc("spawn_spread_starts_at");
             var spreadStartLbl = new Label { Text = IniDocs.Title("spawn_spread_starts_at"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(subX, spreadStartY + 4) };
@@ -365,6 +385,23 @@ public class MainForm : Form
                 Location = new Point(_harderByNum.Right + 6, harderY + 4) };
             Tip(harderPctLbl, harderTip);
             body.Controls.Add(harderPctLbl);
+
+            int wispLoopY = harderY + rowH;
+            string wispLoopTip = IniDocs.Desc("wisp_damage_per_loop");
+            var wispLoopLbl = new Label { Text = IniDocs.Title("wisp_damage_per_loop"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(subX, wispLoopY + 4) };
+            Tip(wispLoopLbl, wispLoopTip);
+            body.Controls.Add(wispLoopLbl);
+            _wispDamagePerLoopNum = new NumericUpDown {
+                Minimum = 0, Maximum = 99999, Value = 20, Increment = 10, Width = 84,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(wispLoopLbl), wispLoopY) };
+            Tip(_wispDamagePerLoopNum, wispLoopTip);
+            body.Controls.Add(_wispDamagePerLoopNum);
+            var wispLoopSuffix = new Label { Text = "per loop", AutoSize = true, ForeColor = Fg,
+                Location = new Point(_wispDamagePerLoopNum.Right + 6, wispLoopY + 4) };
+            Tip(wispLoopSuffix, wispLoopTip);
+            body.Controls.Add(wispLoopSuffix);
         }
 
         // ===== GAME MODE ===== (everything that is not looping)
@@ -376,7 +413,20 @@ public class MainForm : Form
             Tip(_forceWispCheck, IniDocs.Desc("force_wisp_curse"));
             body.Controls.Add(_forceWispCheck);
 
-            int fairyY = 6 + rowH + 4;
+            int wispDmgY = 6 + rowH;
+            string wispDmgTip = IniDocs.Desc("wisp_damage");
+            var wispDmgLbl = new Label { Text = IniDocs.Title("wisp_damage"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(subX, wispDmgY + 4) };
+            Tip(wispDmgLbl, wispDmgTip);
+            body.Controls.Add(wispDmgLbl);
+            _wispDamageNum = new NumericUpDown {
+                Minimum = 0, Maximum = 99999, Value = 5000, Increment = 100, Width = 84,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(wispDmgLbl), wispDmgY) };
+            Tip(_wispDamageNum, wispDmgTip);
+            body.Controls.Add(_wispDamageNum);
+
+            int fairyY = wispDmgY + rowH + 4;
             var fairyLbl = new Label { Text = IniDocs.Title("fairy_mode"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(x0, fairyY + 4) };
             string fairyTip = IniDocs.Desc("fairy_mode");
@@ -410,14 +460,28 @@ public class MainForm : Form
             Tip(_fairyHealNum, fairyHealTip);
             body.Controls.Add(_fairyHealNum);
 
-            int cursedBombY = fairyHealY + rowH;
+            int gentleShrineY = fairyHealY + rowH;
+            _gentleShrineCheck = new CheckBox {
+                Text = IniDocs.Title("gentle_shrine_break"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, gentleShrineY), FlatStyle = FlatStyle.Flat };
+            Tip(_gentleShrineCheck, IniDocs.Desc("gentle_shrine_break"));
+            body.Controls.Add(_gentleShrineCheck);
+
+            int cursedBombY = gentleShrineY + rowH;
             _cursedBombCheck = new CheckBox {
                 Text = IniDocs.Title("god_cursed_bomb"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(x0, cursedBombY), FlatStyle = FlatStyle.Flat };
             Tip(_cursedBombCheck, IniDocs.Desc("god_cursed_bomb"));
             body.Controls.Add(_cursedBombCheck);
 
-            int randWeaponY = cursedBombY + rowH;
+            int fixThorY = cursedBombY + rowH;
+            _fixThorCheck = new CheckBox {
+                Text = IniDocs.Title("fix_thor_hammer"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, fixThorY), FlatStyle = FlatStyle.Flat };
+            Tip(_fixThorCheck, IniDocs.Desc("fix_thor_hammer"));
+            body.Controls.Add(_fixThorCheck);
+
+            int randWeaponY = fixThorY + rowH;
             _randWeaponCheck = new CheckBox {
                 Text = IniDocs.Title("random_match_weapon"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(x0, randWeaponY), FlatStyle = FlatStyle.Flat };
@@ -509,6 +573,11 @@ public class MainForm : Form
                 Location = new Point(x0, 6 + rowH), FlatStyle = FlatStyle.Flat };
             Tip(_mageRandomWandCheck, IniDocs.Desc("random_wand_weapon"));
             body.Controls.Add(_mageRandomWandCheck);
+            _mageKeepEnchCheck = new CheckBox {
+                Text = IniDocs.Title("keep_enchants_at_campfire"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, 6 + rowH * 2), FlatStyle = FlatStyle.Flat };
+            Tip(_mageKeepEnchCheck, IniDocs.Desc("keep_enchants_at_campfire"));
+            body.Controls.Add(_mageKeepEnchCheck);
         }
 
         // ===== DEBUG ===== (F11 warp enable + target dropdown, dropdown hidden until Debug is on)
@@ -564,14 +633,22 @@ public class MainForm : Form
                 _weaponKitChecks[cat] = cb;
             }
 
-            // The kit is laid out below the warp row. While that row is hidden, move it up by the row's height.
-            var kit = new List<(Control c, int y)>();
+            // The warp row sits just under Debug, and the kit just under that row (or under Debug while the
+            // row is hidden). Placed from the controls' current positions, not saved ones, because ScaleLayout
+            // moves everything after this runs (saved positions would be unscaled and land under the warp row).
+            var kit = new List<Control>();
             foreach (Control c in body.Controls)
-                if (c != _debugCheck && c != _warpLabel && c != _warpCombo) kit.Add((c, c.Top));
+                if (c != _debugCheck && c != _warpLabel && c != _warpCombo) kit.Add(c);
             _layoutDebug = () => {
                 bool on = _debugCheck.Checked;
                 _warpLabel.Visible = _warpCombo.Visible = on;
-                foreach (var (c, y) in kit) c.Top = on ? y : y - (rowH + 8);   // then one plain row under Debug
+                int step = _startRegensCheck.Top - _startPointsCheck.Top;     // one row, as scaled now
+                _warpCombo.Top = _debugCheck.Top + step;
+                _warpLabel.Top = _warpCombo.Top + (_warpCombo.Height - _warpLabel.Height) / 2;
+                int first = int.MaxValue;
+                foreach (var c in kit) first = Math.Min(first, c.Top);
+                int delta = (on ? _warpCombo.Top : _debugCheck.Top) + step - first;
+                foreach (var c in kit) c.Top += delta;
             };
             _layoutDebug();
         }
@@ -610,6 +687,7 @@ public class MainForm : Form
         _loopCheck.Checked = IniDocs.BoolValue("new_game_plus");
         _startDiffNum.Value = ClampNum(IniDocs.IntValue("start_difficulty", 2), _startDiffNum);
         _loopStartCombo.SelectedIndex = Math.Clamp(IniDocs.IntValue("loop_start_floor", 0), 0, _loopStartCombo.Items.Count - 1);
+        foreach (var (k, cb) in _loopOptChecks) cb.Checked = IniDocs.BoolValue(k);
         _spawnSpreadStartsNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_starts_at", 3), _spawnSpreadStartsNum);
         _spawnSpreadNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_pct", 0), _spawnSpreadNum);
         _spawnSpreadMaxNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_max_pct", 0), _spawnSpreadMaxNum);
@@ -619,10 +697,14 @@ public class MainForm : Form
         _scalingStartsNum.Value = ClampNum(IniDocs.IntValue("scaling_starts_at", 3), _scalingStartsNum);
         _harderByNum.Value = (decimal)Math.Clamp(IniDocs.DoubleValue("loop_scale_pct", 50), (double)_harderByNum.Minimum, (double)_harderByNum.Maximum);
         _forceWispCheck.Checked = IniDocs.BoolValue("force_wisp_curse");
+        _wispDamageNum.Value = ClampNum(IniDocs.IntValue("wisp_damage", 5000), _wispDamageNum);
+        _wispDamagePerLoopNum.Value = ClampNum(IniDocs.IntValue("wisp_damage_per_loop", 20), _wispDamagePerLoopNum);
         _fairyCombo.SelectedIndex = Math.Clamp(IniDocs.IntValue("fairy_mode", 0), 0, _fairyCombo.Items.Count - 1);
         _fairyStackCheck.Checked = IniDocs.BoolValue("fairy_stack_blessing");
         _fairyHealNum.Value = ClampNum(IniDocs.IntValue("fairy_heal", 5), _fairyHealNum);
         _cursedBombCheck.Checked = IniDocs.BoolValue("god_cursed_bomb");
+        _fixThorCheck.Checked = IniDocs.BoolValue("fix_thor_hammer", true);
+        _gentleShrineCheck.Checked = IniDocs.BoolValue("gentle_shrine_break");
         _randWeaponCheck.Checked = IniDocs.BoolValue("random_match_weapon");
         _randNoTreeCheck.Checked = IniDocs.BoolValue("random_no_tree_default");
         _randArcheryCheck.Checked = IniDocs.BoolValue("random_archery_bow");
@@ -635,6 +717,7 @@ public class MainForm : Form
         _hostSyncCheck.Checked = IniDocs.BoolValue("host_settings_sync", true);
         _mageWandTreeCheck.Checked = IniDocs.BoolValue("wand_skill_tree");
         _mageRandomWandCheck.Checked = IniDocs.BoolValue("random_wand_weapon");
+        _mageKeepEnchCheck.Checked = IniDocs.BoolValue("keep_enchants_at_campfire");
         _debugCheck.Checked = IniDocs.BoolValue("test_warp");
         _startPointsCheck.Checked = IniDocs.IntValue("start_skill_points") > 0;
         _startRegensCheck.Checked = IniDocs.BoolValue("start_regens");
@@ -707,13 +790,17 @@ public class MainForm : Form
         _loopCheck.Checked = _inst.ReadLoop();
         _startDiffNum.Value = Math.Clamp(_inst.ReadStartDifficulty(), (int)_startDiffNum.Minimum, (int)_startDiffNum.Maximum);
         _forceWispCheck.Checked = _inst.ReadForceWispCurse();
+        _wispDamageNum.Value = ClampNum(_inst.ReadWispDamage(), _wispDamageNum);
+        _wispDamagePerLoopNum.Value = ClampNum(_inst.ReadWispDamagePerLoop(), _wispDamagePerLoopNum);
         _fairyCombo.SelectedIndex = Math.Clamp(_inst.ReadFairyMode(), 0, _fairyCombo.Items.Count - 1);
         _fairyStackCheck.Checked = _inst.ReadFairyStack();
         _fairyHealNum.Value = Math.Clamp(_inst.ReadFairyHeal(), (int)_fairyHealNum.Minimum, (int)_fairyHealNum.Maximum);
         _mageWandTreeCheck.Checked = _inst.ReadMageWandTree();
         _mageRandomWandCheck.Checked = _inst.ReadMageRandomWand();
         _mageWandZeroCheck.Checked = _inst.ReadMageWandZero();
+        _mageKeepEnchCheck.Checked = _inst.ReadMageKeepEnchants();
         _loopStartCombo.SelectedIndex = Math.Clamp(_inst.ReadLoopStartFloor(), 0, _loopStartCombo.Items.Count - 1);
+        foreach (var (k, cb) in _loopOptChecks) cb.Checked = _inst.ReadLoopOption(k);
         _scalingStartsNum.Value = Math.Clamp(_inst.ReadScalingStartsAt(), (int)_scalingStartsNum.Minimum, (int)_scalingStartsNum.Maximum);
         _harderByNum.Value = (decimal)Math.Clamp(_inst.ReadHarderByPct(), (double)_harderByNum.Minimum, (double)_harderByNum.Maximum);
         _spawnStartsNum.Value = Math.Clamp(_inst.ReadSpawnIncreaseStartsAt(), (int)_spawnStartsNum.Minimum, (int)_spawnStartsNum.Maximum);
@@ -723,6 +810,8 @@ public class MainForm : Form
         _spawnSpreadStartsNum.Value = Math.Clamp(_inst.ReadSpawnSpreadStartsAt(), (int)_spawnSpreadStartsNum.Minimum, (int)_spawnSpreadStartsNum.Maximum);
         _spawnSpreadMaxNum.Value = Math.Clamp(_inst.ReadSpawnSpreadMaxPct(), (int)_spawnSpreadMaxNum.Minimum, (int)_spawnSpreadMaxNum.Maximum);
         _cursedBombCheck.Checked = _inst.ReadCursedBomb();
+        _fixThorCheck.Checked = _inst.ReadFixThorHammer();
+        _gentleShrineCheck.Checked = _inst.ReadGentleShrineBreak();
         _randWeaponCheck.Checked = _inst.ReadRandomMatchWeapon();
         _randNoTreeCheck.Checked = _inst.ReadRandomNoTreeDefault();
         _randArcheryCheck.Checked = _inst.ReadRandomArcheryBow();
@@ -762,7 +851,7 @@ public class MainForm : Form
     {
         if (_inst == null) return;
         if (ModInstaller.IsGameRunning) { SetStatus("Close Vagante first, then Install.", Warn); return; }
-        try { _inst.Install(PoolFromUi(), _wispCheck.Checked, _loopCheck.Checked, _forceWispCheck.Checked, _fairyCombo.SelectedIndex, _fairyStackCheck.Checked, (int)_fairyHealNum.Value, _debugCheck.Checked, _warpCombo.SelectedIndex, _loopStartCombo.SelectedIndex, (int)_startDiffNum.Value, _mageWandTreeCheck.Checked, _mageRandomWandCheck.Checked, _mageWandZeroCheck.Checked, (double)_harderByNum.Value, (int)_scalingStartsNum.Value, (int)_spawnPctNum.Value, (int)_spawnStartsNum.Value, (int)_spawnMaxNum.Value, (int)_spawnSpreadNum.Value, (int)_spawnSpreadStartsNum.Value, (int)_spawnSpreadMaxNum.Value, _cursedBombCheck.Checked, _randWeaponCheck.Checked, _randNoTreeCheck.Checked, _randArcheryCheck.Checked, _randHealthCheck.Checked, _randWoodsmanCheck.Checked, (int)_randTreeCountNum.Value, _midgameSpecCheck.Checked, _lobbyJoinableCheck.Checked, _hostSyncCheck.Checked, DebugKitValues()); SetStatus("Installed. Launch Vagante - changes apply as new spellbooks generate.", Ok); MarkSaved(); }
+        try { _inst.Install(PoolFromUi(), _wispCheck.Checked, _loopCheck.Checked, _forceWispCheck.Checked, _fairyCombo.SelectedIndex, _fairyStackCheck.Checked, (int)_fairyHealNum.Value, _debugCheck.Checked, _warpCombo.SelectedIndex, _loopStartCombo.SelectedIndex, (int)_startDiffNum.Value, _mageWandTreeCheck.Checked, _mageRandomWandCheck.Checked, _mageWandZeroCheck.Checked, (double)_harderByNum.Value, (int)_scalingStartsNum.Value, (int)_spawnPctNum.Value, (int)_spawnStartsNum.Value, (int)_spawnMaxNum.Value, (int)_spawnSpreadNum.Value, (int)_spawnSpreadStartsNum.Value, (int)_spawnSpreadMaxNum.Value, _cursedBombCheck.Checked, _randWeaponCheck.Checked, _randNoTreeCheck.Checked, _randArcheryCheck.Checked, _randHealthCheck.Checked, _randWoodsmanCheck.Checked, (int)_randTreeCountNum.Value, _midgameSpecCheck.Checked, _lobbyJoinableCheck.Checked, _hostSyncCheck.Checked, ExtraValues()); SetStatus("Installed. Launch Vagante - changes apply as new spellbooks generate.", Ok); MarkSaved(); }
         catch (Exception ex) { SetStatus("Install failed: " + ex.Message, Warn); }
         RefreshButtons();
     }
@@ -772,7 +861,7 @@ public class MainForm : Form
         if (_inst == null) return;
         try
         {
-            _inst.WriteIni(PoolFromUi(), _wispCheck.Checked, _loopCheck.Checked, _forceWispCheck.Checked, _fairyCombo.SelectedIndex, _fairyStackCheck.Checked, (int)_fairyHealNum.Value, _debugCheck.Checked, _warpCombo.SelectedIndex, _loopStartCombo.SelectedIndex, (int)_startDiffNum.Value, _mageWandTreeCheck.Checked, _mageRandomWandCheck.Checked, _mageWandZeroCheck.Checked, (double)_harderByNum.Value, (int)_scalingStartsNum.Value, (int)_spawnPctNum.Value, (int)_spawnStartsNum.Value, (int)_spawnMaxNum.Value, (int)_spawnSpreadNum.Value, (int)_spawnSpreadStartsNum.Value, (int)_spawnSpreadMaxNum.Value, _cursedBombCheck.Checked, _randWeaponCheck.Checked, _randNoTreeCheck.Checked, _randArcheryCheck.Checked, _randHealthCheck.Checked, _randWoodsmanCheck.Checked, (int)_randTreeCountNum.Value, _midgameSpecCheck.Checked, _lobbyJoinableCheck.Checked, _hostSyncCheck.Checked, DebugKitValues());
+            _inst.WriteIni(PoolFromUi(), _wispCheck.Checked, _loopCheck.Checked, _forceWispCheck.Checked, _fairyCombo.SelectedIndex, _fairyStackCheck.Checked, (int)_fairyHealNum.Value, _debugCheck.Checked, _warpCombo.SelectedIndex, _loopStartCombo.SelectedIndex, (int)_startDiffNum.Value, _mageWandTreeCheck.Checked, _mageRandomWandCheck.Checked, _mageWandZeroCheck.Checked, (double)_harderByNum.Value, (int)_scalingStartsNum.Value, (int)_spawnPctNum.Value, (int)_spawnStartsNum.Value, (int)_spawnMaxNum.Value, (int)_spawnSpreadNum.Value, (int)_spawnSpreadStartsNum.Value, (int)_spawnSpreadMaxNum.Value, _cursedBombCheck.Checked, _randWeaponCheck.Checked, _randNoTreeCheck.Checked, _randArcheryCheck.Checked, _randHealthCheck.Checked, _randWoodsmanCheck.Checked, (int)_randTreeCountNum.Value, _midgameSpecCheck.Checked, _lobbyJoinableCheck.Checked, _hostSyncCheck.Checked, ExtraValues());
             SetStatus(ModInstaller.IsGameRunning
                 ? "Saved. Already-running game picks it up on the next room/level."
                 : "Saved.", Ok);
@@ -855,8 +944,21 @@ public class MainForm : Form
           .Append('|').Append(_midgameSpecCheck.Checked ? 1 : 0)
           .Append('|').Append(_lobbyJoinableCheck.Checked ? 1 : 0)
           .Append('|').Append(_hostSyncCheck.Checked ? 1 : 0);
-        foreach (var kv in DebugKitValues()) sb.Append('|').Append(kv.Value);
+        foreach (var kv in ExtraValues()) sb.Append('|').Append(kv.Value);
         return sb.ToString();
+    }
+
+    // Settings written through WriteIni's extra map: the debug start kit and the loop carry-over toggles.
+    Dictionary<string, string> ExtraValues()
+    {
+        var d = DebugKitValues();
+        foreach (var (k, cb) in _loopOptChecks) d[k] = cb.Checked ? "1" : "0";
+        d["gentle_shrine_break"] = _gentleShrineCheck.Checked ? "1" : "0";
+        d["keep_enchants_at_campfire"] = _mageKeepEnchCheck.Checked ? "1" : "0";
+        d["fix_thor_hammer"] = _fixThorCheck.Checked ? "1" : "0";
+        d["wisp_damage"] = ((int)_wispDamageNum.Value).ToString();
+        d["wisp_damage_per_loop"] = ((int)_wispDamagePerLoopNum.Value).ToString();
+        return d;
     }
 
     // Debug start kit, written to [player] alongside the rest.
