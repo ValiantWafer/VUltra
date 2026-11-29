@@ -53,18 +53,6 @@ static const uintptr_t RVA_TRANSITION_LEVEL = 0x001c4e70; // GameEngine::transit
 static const uintptr_t RVA_STEP_INTERMISSION = 0x001c5e80; // GameEngine::stepIntermission (ecx=GameEngine)
 static const size_t    OFF_FLOORINDEX        = 0x3c0;      // GameEngine::floorIndex (int)
 static const uintptr_t RVA_LOADNEXTLEVEL     = 0x001c23b0; // GameEngine::loadNextLevel(Level*)
-// The `inc [edi+0x3c0]` (floorIndex++) inside loadNextLevel, where descending advances the
-// floor. edi = GameEngine here. We wrap past the final floor to loop instead of winning.
-static const uintptr_t RVA_FLOOR_INC         = 0x001c3d52; // inc dword [edi+0x3c0]  (6 bytes)
-static const uintptr_t RVA_FLOOR_INC_RESUME  = 0x001c3d58; // next instruction after the inc
-static const int       FINAL_FLOOR           = 12;         // observed last floor (win after this)
-// The win-vs-continue decision in the Client state machine (edi=Client):
-//   cmp [edi+0x4c5],0 ; je end   -- flag!=0 => initGameState (set up a run); flag==0 => loadNextLevel(NULL) (end game)
-// We redirect the "end" branch to the "init" branch when looping, so a win restarts the run.
-static const uintptr_t RVA_WIN_DECISION_JE   = 0x00160aec; // je 0x560b8b  (6 bytes)
-static const uintptr_t RVA_WIN_INIT_PATH     = 0x00160af2; // init branch (je not taken)
-static const uintptr_t RVA_WIN_END_PATH      = 0x00160b8b; // end branch  (je taken)
-static const size_t    OFF_CLIENT_NEWGAMEPLUS = 0x318;     // Client+0x24(GameEngine)+0x2f4 = newGamePlus
 // Same-character loop primitive, lifted from the devs' own debug warp in Client::handleDebugInput:
 //   mov byte [Client+0x3ee],1 ; push 0 ; mov ecx,Client ; call Client::loadNextLevel(NULL)
 // Client+0x3ee == GameEngine+0x3ca is the level-transition "mode" byte the loadNextLevel selector
@@ -73,7 +61,7 @@ static const size_t    OFF_CLIENT_NEWGAMEPLUS = 0x318;     // Client+0x24(GameEn
 static const uintptr_t RVA_CLIENT_LOADNEXTLEVEL = 0x00150a00; // Client::loadNextLevel(Level*) thiscall, ret 4
 static const uintptr_t RVA_CLIENT_STEP          = 0x0015e500; // Client::step (per-frame, ecx=Client)
 static const size_t    OFF_GE_WARPMODE          = 0x3ca;      // GameEngine+0x3ca (=Client+0x3ee) warp/advance byte
-static const size_t    OFF_GE_INTERMISSION      = 0x3c8;      // GameEngine+0x3c8: !=0 => next loadNextLevel is a campfire intermission
+static const size_t    OFF_GE_NETWORKED         = 0x851;      // GameEngine::networked: any multiplayer game (host or client)
 static const size_t    OFF_CLIENT_GE            = 0x24;       // GameEngine subobject within Client
 // Multiplayer: the HOST runs a separate authoritative Server (own thread) whose level transitions
 // net-sync every client. The client-side loop only warps the local view, so MP needs the loop driven
@@ -855,6 +843,8 @@ static void apply_widening_if_needed() {
 static bool g_wispCurse = true;          // re-enable the Wisp Curse background
 static int  g_replaceBg = 5;             // sacrifice background to overwrite (5 = Illiterate)
 static volatile bool g_forceWispCurse = false;  // force the Wisp Curse floor effect for everyone (host)
+static volatile int  g_wispDamage = 5000;       // damage each curse wisp hit deals (vanilla rolls 1000..9998)
+static volatile int  g_wispDamagePerLoop = 20;  // [loop] wisp_damage_per_loop: added per loop completed
 static volatile int  g_fairyMode = 0;           // caged fairy: 0=Default(2/5/8/11), 1=None, 2=All levels
 static bool g_loop = false;              // force New Game Plus ("The Cycle") scaling
 static int  g_startDifficulty = 2;       // run starts at this difficulty tier: 1=normal first playthrough,
@@ -862,9 +852,15 @@ static int  g_startDifficulty = 2;       // run starts at this difficulty tier: 
 static bool g_loopTestWarp = false;      // F11 = warp-restart now (mechanism test; off in releases)
 static int  g_loopStartFloor = 0;        // floorIndex the loop restarts at (0 = start)
 static int  g_warpFloor = 0;             // F11 warp destination floor (separate from the loop restart)
-static bool g_campfireOnWrap = false;    // route the loop restart through a campfire intermission first
+// What a loop carries over (host-side: the authoritative GameEngine is the host's, so vanilla clients follow).
+static bool g_loopResetShop    = true;   // the shopkeepers forgive you (no more attack on sight)
+static volatile bool g_gentleShrineBreak = false;  // [npc] breaking a Shackled / Scholar shrine costs 8 / 30 favor, not 200
+static volatile bool g_keepEnchants = true;   // [mage] self-enchant buffs (fire/ice/electric) survive the campfire
+static bool g_loopResetShopSize = true;  // shops go back to 2 items (their size grows with gold spent this run)
+static bool g_loopResetShrines = true;   // gods whose shrine you broke stop being angry (negative piety -> 0)
+static bool g_loopKeepFairies  = true;   // rescued fairies stay with you (off: the next loop starts with none)
+static bool g_loopLoseGold     = false;  // the party's gold goes to 0
 // (mage option flags g_wandSkillTree / g_randomWandWeapon / g_wandZeroCharges declared earlier)
-static int  g_loopFinalFloor = 13;       // loop only when leaving a floor >= this (boss-win = 13)
 static float g_harderByPct = 50.0f;      // escalating loops: extra monster HP & damage % added per difficulty tier (host-side)
 static int  g_scalingStartsAt = 3;       // difficulty tier where the extra (beyond-NG+) monster scaling begins
 static volatile int g_spawnIncreasePct      = 0;  // +N% enemies per level per loop: DUPLICATE each enemy (host)
@@ -874,6 +870,7 @@ static volatile int g_spawnSpreadPct        = 0;  // +N% per loop: SPREAD via ch
 static volatile int g_spawnSpreadStartsAt   = 3;  // loop number the SPREAD increase begins at (independent of duplicate)
 static volatile int g_spawnSpreadMaxPct     = 0;  // cap on the escalated SPREAD increase (0 = no cap)
 static volatile bool g_cursedBomb           = false;  // [player] god_cursed_bomb: spawn each player with a cursed bomb
+static volatile bool g_fixThorHammer        = true;   // [player] fix_thor_hammer: club tree + lightning on every hit, reaching the target
 // g_randWeaponMatch declared up with the mage weapon flags (used by det_mageWand)
 static volatile long g_loopCount = 0;    // loops completed THIS run (0 on a fresh run); loop number = g_loopCount + 1
 static volatile int  g_fairyStack = 0;        // stack campfire fairy blessings: +5 max HP per FAIRY, not per biome
@@ -903,7 +900,7 @@ static bool ini_mtime(FILETIME* out) {
 //   Keys are unique across sections (the manager relies on that too), so overrides key on name only.
 static volatile DWORD g_lastServerStep = 0;   // updated every Server::step; recent => this instance is the MP host
 static void* volatile g_lastServer = nullptr;  // the Server that ran that step (its GameEngine is the authoritative one)
-static const char* const VULTRA_VERSION = "1.5.5";   // bump on any change to what syncs or how
+static const char* const VULTRA_VERSION = "1.5.6";   // bump on any change to what syncs or how
 struct CfgKV { char key[40]; char val[24]; };
 static const int CFG_MAX = 128;
 static CfgKV g_cfgSnap[CFG_MAX]; static int g_cfgSnapN = 0;   // last load_config's effective values
@@ -952,6 +949,12 @@ static void load_config() {
     g_wispCurse = cfg_int("backgrounds", "wisp_curse", 0, g_iniPath) != 0;  // opt-in
     g_replaceBg = (int)cfg_int("backgrounds", "replace_bg", 5, g_iniPath);
     g_forceWispCurse = cfg_int("backgrounds", "force_wisp_curse", 0, g_iniPath) != 0;  // opt-in (host)
+    {
+        int d = (int)cfg_int("backgrounds", "wisp_damage", 5000, g_iniPath);           // per curse wisp hit
+        g_wispDamage = d < 0 ? 0 : d > 99999 ? 99999 : d;
+        int pl = (int)cfg_int("loop", "wisp_damage_per_loop", 20, g_iniPath);         // + per loop completed
+        g_wispDamagePerLoop = pl < 0 ? 0 : pl > 99999 ? 99999 : pl;
+    }
     g_fairyMode = (int)cfg_int("npc", "fairy_mode", 0, g_iniPath);             // 0=Default, 1=None, 2=All levels
     g_fairyStack = cfg_int("npc", "fairy_stack_blessing", 0, g_iniPath) != 0;  // +5 max HP per fairy (host)
     g_fairyHeal = (int)cfg_int("npc", "fairy_heal", 5, g_iniPath);              // max HP each fairy adds (host)
@@ -965,8 +968,13 @@ static void load_config() {
     g_loopTestWarp  = cfg_int("loop", "test_warp", 0, g_iniPath) != 0;       // dev/test only (F11 warp)
     g_loopStartFloor = (int)cfg_int("loop", "loop_start_floor", 0, g_iniPath);  // where the loop restarts
     g_warpFloor      = (int)cfg_int("loop", "warp_floor", 0, g_iniPath);        // F11 destination
-    g_campfireOnWrap = cfg_int("loop", "campfire_on_wrap", 0, g_iniPath) != 0;  // campfire before restart
-    g_loopFinalFloor = (int)cfg_int("loop", "final_floor", 13, g_iniPath);
+    g_loopResetShop    = cfg_int("loop", "loop_reset_shop", 1, g_iniPath) != 0;
+    g_gentleShrineBreak = cfg_int("npc", "gentle_shrine_break", 0, g_iniPath) != 0;
+    g_keepEnchants = cfg_int("mage", "keep_enchants_at_campfire", 1, g_iniPath) != 0;
+    g_loopResetShopSize = cfg_int("loop", "loop_reset_shop_size", 1, g_iniPath) != 0;
+    g_loopResetShrines = cfg_int("loop", "loop_reset_shrines", 1, g_iniPath) != 0;
+    g_loopKeepFairies  = cfg_int("loop", "loop_keep_fairies", 1, g_iniPath) != 0;
+    g_loopLoseGold     = cfg_int("loop", "loop_lose_gold", 0, g_iniPath) != 0;
     {   // escalating loops: "harder by" is a float percent; read as a string and parse
         char buf[32];
         cfg_str("loop", "loop_scale_pct", "50", buf, sizeof(buf), g_iniPath);
@@ -996,6 +1004,7 @@ static void load_config() {
     if (g_spawnSpreadMaxPct < 0)      g_spawnSpreadMaxPct = 0;
     if (g_spawnSpreadMaxPct > 100000) g_spawnSpreadMaxPct = 100000;
     g_cursedBomb = cfg_int("player", "god_cursed_bomb", 0, g_iniPath) != 0;   // spawn loadout (host)
+    g_fixThorHammer = cfg_int("player", "fix_thor_hammer", 1, g_iniPath) != 0;  // live-toggleable
     g_randWeaponMatch = cfg_int("player", "random_match_weapon", 0, g_iniPath) != 0;  // live-toggleable
     g_randNoTreeDefault = cfg_int("player", "random_no_tree_default", 1, g_iniPath) != 0;  // 1=default weapon, 0=fists
     g_randArcheryBow = cfg_int("player", "random_archery_bow", 1, g_iniPath) != 0;  // Archery tree -> +bow +30 arrows
@@ -1347,6 +1356,60 @@ static void __fastcall det_updateLobby(void* self, void* edx) {
     host_on_lobby(self);
 }
 
+// ---- Chat command: /lobby ------------------------------------------------
+// Server::processChatCommand(std::string msg, int slot, std::string& reply) runs every chat line that
+// starts with '/' (msg keeps the '/'): /help, /kick, /publiclobby, /privatelobby. Returning true sends
+// the reply to everyone, false only to the sender. ClientData+0 is the "is host" byte (the /kick check).
+// We add /lobby: the host sends the whole party back to the lobby. It sets GameEngine::doNewGame, the
+// flag GameEngine::loadNextLevel itself uses. The top of Server::step then calls Server::newGame, the
+// same reset the game-over screen runs (fresh run on floor 0, level data resent to every client), so
+// only the host needs the mod. The original runs first (it frees msg, a by-value string, and answers
+// "invalid command!"), then we replace its reply with ours via the game's own std::string::assign.
+struct MsvcString { union { char buf[16]; char* ptr; }; uint32_t size; uint32_t cap; };   // MSVC x86 std::string
+static const uintptr_t RVA_SERVER_CHAT_COMMAND = 0x003709d0;   // Server::processChatCommand (ret 0x20)
+static const size_t    OFF_SERVER_CLIENTDATA   = 0x1610;       // Server::clientData vector<ClientData*>
+static const size_t    OFF_GE_DONEWGAME        = 0x3cf;        // GameEngine::doNewGame (byte)
+typedef bool (__fastcall *chatCmd_t)(void* self, void* edx, MsvcString msg, int slot, MsvcString* reply);
+static chatCmd_t g_chatCmdTramp = nullptr;
+static const char* msvc_str(const MsvcString* s) { return s->cap >= 16 ? s->ptr : s->buf; }
+static void chat_reply(MsvcString* reply, const char* text) {
+    typedef void* (__fastcall *assign_t)(void* s, void* edx, const char* p, size_t n);
+    reinterpret_cast<assign_t>(g_base + 0x0000b2b0)(reply, nullptr, text, strlen(text));   // std::string::assign
+}
+static bool chat_cmd_lobby(void* server, int slot, MsvcString* reply) {
+    uint8_t* s = static_cast<uint8_t*>(server);
+    void** cdBegin = *reinterpret_cast<void***>(s + OFF_SERVER_CLIENTDATA);
+    void** cdEnd   = *reinterpret_cast<void***>(s + OFF_SERVER_CLIENTDATA + 4);
+    uint8_t* me = (cdBegin && slot >= 0 && slot < cdEnd - cdBegin) ? static_cast<uint8_t*>(cdBegin[slot]) : nullptr;
+    if (!me || !me[0]) { chat_reply(reply, "Only the host can return to the lobby."); return false; }
+    uint8_t* ge = s + OFF_SERVER_GE;
+    if (*reinterpret_cast<int*>(ge + OFF_FLOORINDEX) == 0) { chat_reply(reply, "You are already in the lobby."); return false; }
+    ge[OFF_GE_DONEWGAME] = 1;   // Server::step -> Server::newGame next frame
+    logmsg("[chat] /lobby from slot %d on floor %d -> back to the lobby", slot, *reinterpret_cast<int*>(ge + OFF_FLOORINDEX));
+    chat_reply(reply, "The host is returning everyone to the lobby.");
+    return true;
+}
+static bool __fastcall det_chatCmd(void* self, void* edx, MsvcString msg, int slot, MsvcString* reply) {
+    // First word of the message, before the original frees it.
+    char word[16] = {};
+    const char* p = msvc_str(&msg);
+    uint32_t n = 0;
+    while (n < msg.size && p[n] != ' ' && n < sizeof(word) - 1) { word[n] = p[n]; n++; }
+    const bool isLobby = (n == msg.size || p[n] == ' ') && _stricmp(word, "/lobby") == 0;
+    bool r = g_chatCmdTramp(self, edx, msg, slot, reply);
+    if (!reply) return r;
+    if (isLobby) return chat_cmd_lobby(self, slot, reply);
+    // /help: add ours to the end of "List of commands: \nhelp, kick, ..."
+    static const char kHelp[] = "List of commands: ";
+    if (reply->size >= sizeof(kHelp) - 1 && reply->size < 1000 && memcmp(msvc_str(reply), kHelp, sizeof(kHelp) - 1) == 0) {
+        char buf[1024];
+        memcpy(buf, msvc_str(reply), reply->size);
+        strcpy(buf + reply->size, ", lobby");
+        chat_reply(reply, buf);
+    }
+    return r;
+}
+
 static void save_config() {
     for (int i = 0; i < N_SPELLS; i++)
         WritePrivateProfileStringA("spellbook_pool", g_spells[i].key, g_enabled[i] ? "1" : "0", g_iniPath);
@@ -1569,6 +1632,162 @@ __declspec(naked) static void det_wispForce() {
         popad
         jmp  dword ptr [g_wispResume]           // skip the original init store, resume after it
     }
+}
+
+// ---- Wisp Curse: damage per hit -------------------------------------------
+// Wisp::initializeStats gives a curse wisp (type 1) a damage range of 1000..9999 (+0x514 / +0x518), and
+// Wisp::doCollision rolls min + rand % (max - min) + Unit::damage (+0x218) for each hit. We hook the two
+// loads of that range (RVA 0x40bf3c, 12 bytes). For a curse wisp we load min = target - damage and
+// max = min + 1, so the roll comes out at exactly target = g_wispDamage + g_wispDamagePerLoop * loops
+// completed this run. Other wisp types keep their own range.
+// eax holds the random number at this point and the next instructions are cdq / idiv, so only esi and
+// ecx may change.
+static const uintptr_t RVA_WISP_DMG_ROLL = 0x0040bf3c;  // mov esi,[edi+0x514]; mov ecx,[edi+0x518]
+static uintptr_t g_wispDmgResume = 0;                   // = g_base + 0x40bf48 (cdq)
+__declspec(naked) static void det_wispDamage() {
+    __asm {
+        mov  esi, dword ptr [edi+0x514]
+        mov  ecx, dword ptr [edi+0x518]
+        cmp  dword ptr [edi+0x528], 1          // WISP_TYPE_CURSE
+        jne  done
+        mov  esi, g_wispDamagePerLoop
+        imul esi, g_loopCount                  // + per-loop bonus for each loop completed this run
+        add  esi, g_wispDamage
+        sub  esi, dword ptr [edi+0x218]        // the roll adds Unit::damage back
+        lea  ecx, [esi+1]                      // rand % 1 = 0
+    done:
+        jmp  dword ptr [g_wispDmgResume]
+    }
+}
+
+// ---- Wisp Curse: light net sync ------------------------------------------
+// The curse puts one wisp (Wisp type 1, +0x528) in every room of the floor, 50+ on a big one. Their path
+// is fixed: Wisp::step sets vx = -0.6, vy = sin(frame * 0.0125) * 0.5 (frame = +0x51c, bumped first),
+// wraps x to the right edge once the wisp is fully off the left one, then moves. But the host still sends
+// each one every snapshot: x, y, vx, vy (EntityState +0x08..+0x14, Wisp+0x5c..+0x68 in its cached state at
+// Wisp+0x54) change every frame, about 20 bytes per wisp per snapshot per client, against 12 bits for an
+// unchanged entity (Snapshot::writeDeltaEntity).
+//   Host (Wisp::getEntityState): the position only goes out as a keyframe, once a second or the moment
+// something the path doesn't cover happens (hp or flags change, death, stun +0x19a, slow +0x214). Between
+// keyframes the cached state keeps the keyframe's values, so the delta is empty. The keyframe's frame
+// number rides in EntityState +0x20 (frame + 1, 0 = vanilla), a 32-bit field type 1 never uses.
+//   Client (Wisp::setEntityState / Wisp::interpolate): a new keyframe sets the position and the frame
+// counter. Any other state leaves the position alone, and interpolate runs the host's own path (the same
+// math and the game's own sinf) instead of coasting on the last velocity. Hits and damage are untouched.
+//   Every lobby member needs this same version: a client without it would see the wisps jump once a
+// second. The host checks the members' vultra_ver and falls back to vanilla (+0x20 = 0) otherwise.
+static const uintptr_t RVA_WISP_GET_STATE   = 0x0040c810;  // Wisp::getEntityState (thiscall, returns EntityState*)
+static const uintptr_t RVA_WISP_SET_STATE   = 0x0040c9c0;  // Wisp::setEntityState (thiscall, const EntityState*)
+static const uintptr_t RVA_WISP_INTERPOLATE = 0x0040cc20;  // Wisp::interpolate (thiscall), the client's per-frame step
+static const uintptr_t RVA_GAME_SINF        = 0x0001cab0;  // the game's sinf (xmm0 in, xmm0 out)
+static const int WISP_TYPE_CURSE      = 1;
+static const int WISP_KEYFRAME_FRAMES = 60;
+typedef uint8_t* (__fastcall *wispGetState_t)(void* self, void* edx);
+typedef void     (__fastcall *wispSetState_t)(void* self, void* edx, const uint8_t* st);
+typedef void     (__fastcall *wispInterp_t)(void* self, void* edx);
+static wispGetState_t g_wispGetStateTramp = nullptr;
+static wispSetState_t g_wispSetStateTramp = nullptr;
+static wispInterp_t   g_wispInterpTramp   = nullptr;
+static uintptr_t      g_gameSinf = 0;
+static volatile bool  g_wispLiteOff = false;    // test harness `wisp_lite off`: host syncs every frame (vanilla)
+static volatile LONG  g_wispDriftLog = 0;       // test harness `wisp_drift <n>`: log the next n keyframes' drift
+template <typename T> static inline T& wf(uint8_t* p, size_t off) { return *reinterpret_cast<T*>(p + off); }
+
+// cdecl float return goes back in st0, so the caller treats every xmm register as clobbered.
+__declspec(naked) static float __cdecl game_sinf(float) {
+    __asm {
+        movss xmm0, dword ptr [esp + 4]
+        call  dword ptr [g_gameSinf]
+        movss dword ptr [esp + 4], xmm0
+        fld   dword ptr [esp + 4]
+        ret
+    }
+}
+
+// Host: does every other lobby member run this VUltra version? No lobby (single player, direct IP) counts
+// as yes. Rechecked at most twice a second, so a player joining or leaving flips it within half a second.
+static bool wisp_peers_modded() {
+    static ULONGLONG last = 0;
+    static bool cached = true;
+    const ULONGLONG now = GetTickCount64();
+    if (last && now - last < 500) return cached;
+    last = now;
+    const uint64_t lobby = g_hostLobby;
+    void* m = lobby_mm(lobby);
+    bool ok = true;
+    if (m) {
+        const uint64_t owner = g_sl.owner(m, lobby);
+        const int n = g_sl.numMembers(m, lobby);
+        for (int i = 0; i < n && ok; i++) {
+            const uint64_t id = g_sl.memberAt(m, lobby, i);
+            if (id == owner) continue;
+            const char* v = g_sl.getMember(m, lobby, id, "vultra_ver");
+            ok = v && !strcmp(v, VULTRA_VERSION);
+        }
+    }
+    if (ok != cached) logmsg("[wisp] light net sync %s", ok ? "on (every player has this version)" : "off (a player lacks this version)");
+    cached = ok;
+    return ok;
+}
+
+static uint8_t* __fastcall det_wispGetState(void* self, void* edx) {
+    uint8_t* w = static_cast<uint8_t*>(self);
+    uint8_t prevPos[16];
+    memcpy(prevPos, w + 0x5c, sizeof(prevPos));            // last state's x, y, vx, vy
+    const int32_t  prevKey   = wf<int32_t>(w, 0x74);       // last state's +0x20
+    const uint32_t prevFlags = wf<uint32_t>(w, 0x6c);
+    const int32_t  prevHp    = wf<int32_t>(w, 0x90);
+    uint8_t* st = g_wispGetStateTramp(self, edx);
+    if (wf<int32_t>(w, 0x528) != WISP_TYPE_CURSE) return st;
+    if (g_wispLiteOff || !g_wispSetStateTramp || !g_wispInterpTramp || !wisp_peers_modded()) { wf<int32_t>(w, 0x74) = 0; return st; }
+    const int32_t key = wf<int32_t>(w, 0x51c) + 1;
+    const bool fresh = prevKey == 0 || key < prevKey || key - prevKey >= WISP_KEYFRAME_FRAMES
+                    || wf<uint32_t>(w, 0x6c) != prevFlags || wf<int32_t>(w, 0x90) != prevHp
+                    || w[0x148] || w[0x19a] || w[0x214] || w[0x364];
+    if (fresh) {
+        wf<int32_t>(w, 0x74) = key;
+    } else {
+        memcpy(w + 0x5c, prevPos, sizeof(prevPos));
+        wf<int32_t>(w, 0x74) = prevKey;
+    }
+    return st;
+}
+
+// Client. Wisp+0x360 (zeroed by the constructor, read by nothing) holds the last keyframe applied.
+static void __fastcall det_wispSetState(void* self, void* edx, const uint8_t* st) {
+    uint8_t* w = static_cast<uint8_t*>(self);
+    uint8_t keep[16];
+    memcpy(keep, w + 0xac, sizeof(keep));                  // x, y, vx, vy
+    g_wispSetStateTramp(self, edx, st);
+    if (!st || !g_wispInterpTramp || wf<int32_t>(w, 0x528) != WISP_TYPE_CURSE) return;
+    const int32_t key = *reinterpret_cast<const int32_t*>(st + 0x20);
+    int32_t& applied = wf<int32_t>(w, 0x360);
+    if (key == 0) { applied = 0; return; }                 // the host syncs every frame (vanilla)
+    if (key == applied) { memcpy(w + 0xac, keep, sizeof(keep)); return; }
+    if (applied && g_wispDriftLog > 0 && InterlockedDecrement(&g_wispDriftLog) >= 0) {
+        // Where our own path had the wisp vs the keyframe, and how many frames apart the two counters were.
+        const float* k = reinterpret_cast<const float*>(keep);
+        logmsg("[wisp] keyframe %d: client frame %d, ours (%.3f,%.3f) host (%.3f,%.3f)", key - 1,
+               wf<int32_t>(w, 0x51c), k[0], k[1], wf<float>(w, 0xac), wf<float>(w, 0xb0));
+    }
+    applied = key;
+    wf<int32_t>(w, 0x51c) = key - 1;
+}
+
+static void __fastcall det_wispInterp(void* self, void* edx) {
+    uint8_t* w = static_cast<uint8_t*>(self);
+    if (wf<int32_t>(w, 0x528) == WISP_TYPE_CURSE && wf<int32_t>(w, 0x360) != 0
+        && !w[0x148] && !w[0x364] && !w[0x19a] && !w[0x214]) {
+        // Wisp::step's type-1 branch. interpolate then bumps the frame and adds vx, vy.
+        float& x = wf<float>(w, 0xac);
+        if (0.0f > wf<float>(w, 0xc0) + x) {
+            uint8_t* level = wf<uint8_t*>(w, 0x1a0);
+            if (level) x = static_cast<float>(wf<int32_t>(level, 0x9c) << 4);
+        }
+        wf<float>(w, 0xb4) = -0.6f;
+        wf<float>(w, 0xb8) = game_sinf(static_cast<float>(wf<int32_t>(w, 0x51c) + 1) * 0.0125f) * 0.5f;
+    }
+    g_wispInterpTramp(self, edx);
 }
 
 // ---- Caged-fairy mode: Default / None / All levels / One in first biome --
@@ -2054,10 +2273,14 @@ static volatile LONG g_bossLoopRequest = 0;
 // Core prep that operates purely on a GameEngine (client's OR server's): reset floor, NG+ live flag,
 // arm scaling, set the regenerate-next byte. No GameSave write (that offset is only valid relative to
 // a Client; the server GameEngine is not a Client subobject).
-// Shared transition prep: set the destination floor + the regenerate-next byte; optionally arm NG+.
+// Shared transition prep: set the destination floor + the transition byte; optionally arm NG+.
 // NG+ is for the real loop restart (harder); the F11 debug warp passes ngplus=false so it's a clean
 // warp that does NOT bump difficulty.
-static void prep_transition_core(void* ge, int floor, bool ngplus) {
+// GameEngine::intermission (+0x3ca) is flipped by every loadNextLevel that has no custom room, and the
+// new value picks the level: 1 = a campfire intermission, 0 = a dungeon floor at floorIndex. So 1
+// here gives a floor next (the dev warp), 0 gives an intermission, after which the game's own exit
+// from the campfire flips it back and generates the floor at floorIndex (the loop's start floor).
+static void prep_transition_core(void* ge, int floor, bool ngplus, bool intermission) {
     if (!ge) return;
     uint8_t* g = reinterpret_cast<uint8_t*>(ge);
     *reinterpret_cast<int*>(g + OFF_FLOORINDEX) = floor;                     // destination floor
@@ -2065,20 +2288,153 @@ static void prep_transition_core(void* ge, int floor, bool ngplus) {
         *(g + OFF_GE_NEWGAMEPLUS) = 1;                                       // live flag: The Cycle
         call_setNewGamePlus(g + OFF_GE_LEVELGEN);                            // arm NG+ scaling
     }
-    *(g + OFF_GE_WARPMODE) = 1;                                              // engine: regenerate next
-    if (g_campfireOnWrap) *(g + OFF_GE_INTERMISSION) = 1;                    // (currently a no-op; see notes)
+    *(g + OFF_GE_WARPMODE) = intermission ? 0 : 1;
 }
-// Loop restart prep: NG+ ON, restart at the loop start floor. Each call = one completed cycle, so
-// bump the loop counter that drives the escalating monster scaling. Called once per real boss-win
-// loop (SP via loop_prep, MP via server_loop_now); the win detection clears the victory flag so it
-// can't double-fire. NOT called by the F11 debug warp (that uses prep_transition_core directly).
+// GameEngine fields the loop options reset (all on the authoritative engine: the client's in single
+// player, the server's on an MP host).
+static const size_t OFF_GE_PIETIES          = 0x3a8;   // vector<int> per god; breaking a shrine takes 200
+static const size_t OFF_GE_SHOP_CHASE_COUNT = 0x3f8;   // int: angry shopkeepers carried to the next floor
+static const size_t OFF_GE_SHOP_CHASE_TIMER = 0x3fc;   // short
+static const size_t OFF_GE_SHOP_ANGERED     = 0x3fe;   // bool: shopkeepers attack on sight
+static const size_t OFF_GE_FAIRIES_SAVED    = 0x3e4;   // vector<bool>
+static const size_t OFF_LG_HAVE_SPAWNED_FAIRY = 0x8;   // LevelGenerator vector<bool>: a biome's caged fairy was placed
+static const size_t OFF_LG_FAIRIES_SAVED      = 0x18;  // LevelGenerator vector<bool>: rescued fairies (the campfire's)
+static const size_t OFF_GE_GOLD             = 0x44c;
+// A shop's size is 2 + LevelGenerator::shopLevel (+0x58), which loadNextLevel sets from
+// totalGoldSpentAtShops against {0, 5, 105, 305}: spend over 5, 105, 305 gold and shops get 3, 4, 5 items.
+static const size_t OFF_GE_GOLD_SPENT_AT_SHOPS = 0x470;
+static const size_t OFF_LG_SHOP_LEVEL       = 0x58;
+static const size_t OFF_GE_GOLD_RESERVE     = 0x450;
+static const size_t OFF_PLAYER_GOLDCOUNT    = 0x8d4;
+// MSVC vector<bool>: a vector<unsigned> of words (first, last, end) then the bit count. Clear every bit.
+static uint32_t clear_bool_vector(uint8_t* v) {   // returns the first word it cleared (for the log)
+    uint32_t* first = *reinterpret_cast<uint32_t**>(v);
+    uint32_t* last  = *reinterpret_cast<uint32_t**>(v + 4);
+    if (!first || last <= first) return 0;
+    const uint32_t was = *first;
+    memset(first, 0, (last - first) * sizeof(uint32_t));
+    return was;
+}
+// Once-per-run records. Only newGame rebuilds the ItemGenerator / LevelGenerator, so without these
+// resets a loop would keep every "already happened this run" record from the loops before it.
+// The game's own NG+ setup (LevelGenerator::setNewGamePlus) clears spawnedBosses and thievesSpawned,
+// but only when NG+ is armed, and nothing else on this list.
+//   ItemGenerator (embedded at GameEngine+0x1fc):
+//     spawnedUniqueItemTypes (+0x44): unique items already generated (uniqueItemTypes +0x3c is the fixed
+//       list of which item types are unique). getRandomItemTypeFromPool skips any type in it.
+//     spawnedUniqueItemAttributeTypes (+0x4c): rare "unique" item effects already rolled (Flappy Jump,
+//       Homing Arrows, Magic Shield, Chest Spirits, Chest Heal, ...). addPrimaryAttribute skips them.
+//   LevelGenerator (GameEngine+0x2a4):
+//     spawnedBosses (+0x34): act bosses already met. addBoss picks a boss not in it.
+//     spawnedChampions (+0x3c): map<EntityType,int> of champion monsters spawned per type.
+//     usedLevelFeels (+0x44): floor themes already used. randomizeLevelFeel won't repeat some of them.
+//     thievesSpawned (+0x28): int count.
+// Kept on purpose: identified (+0x2c, potions/scrolls you know), usedArtifactNames (+0x90, so artifact
+// names you still carry aren't reused), and the sacrifice records (GE+0x3b4, IG+0x98).
+static const size_t    OFF_GE_ITEMGEN              = 0x1fc;
+static const size_t    OFF_IG_UNIQUE_ITEM_TYPES    = 0x3c;
+static const size_t    OFF_IG_SPAWNED_UNIQUE_ITEMS = 0x44;
+static const size_t    OFF_IG_SPAWNED_UNIQUE_ATTRS = 0x4c;
+static const size_t    OFF_LG_THIEVES_SPAWNED      = 0x28;
+static const size_t    OFF_LG_SPAWNED_BOSSES       = 0x34;
+static const size_t    OFF_LG_SPAWNED_CHAMPIONS    = 0x3c;
+static const size_t    OFF_LG_USED_LEVEL_FEELS     = 0x44;
+// _Tree_val<...>::_Erase_tree(alloc&, root), thiscall, ret 8. One per node size, since each frees its own.
+static const uintptr_t RVA_ERASE_TREE_INT    = 0x000466b0;  // 4-byte keys, node 0x14 (ItemType, AttributeType, LevelFeel)
+static const uintptr_t RVA_ERASE_TREE_ENTITY = 0x0016f1d0;  // 1-byte EntityType keys, node 0x10
+static const uintptr_t RVA_ERASE_TREE_CHAMP  = 0x000d56c0;  // map<EntityType,int>, node 0x18
+typedef void (__fastcall *eraseTree_t)(void* tree, void* edx, void* alloc, void* root);
+// Tree nodes: _Left +0, _Parent +4, _Right +8, _Color +0xc, _Isnil +0xd, then the value
+// (a 1-byte set key at +0xe, a 4-byte key or a 1-byte map key at +0x10).
+// keyKind: 4 = int at +0x10, 1 = byte at +0xe (set<EntityType>), 2 = byte at +0x10 (map<EntityType,int>).
+static void tree_keys(uint8_t* node, int keyKind, char* out, size_t cap, size_t& len) {
+    if (!node || node[0xd]) return;
+    tree_keys(*reinterpret_cast<uint8_t**>(node), keyKind, out, cap, len);
+    const int key = keyKind == 1 ? node[0xe] : keyKind == 2 ? node[0x10] : *reinterpret_cast<int*>(node + 0x10);
+    if (len + 12 < cap) len += sprintf_s(out + len, cap - len, len ? " %d" : "%d", key);
+    tree_keys(*reinterpret_cast<uint8_t**>(node + 8), keyKind, out, cap, len);
+}
+static void log_tree(const char* what, uint8_t* set, int keyKind) {
+    uint8_t* head = *reinterpret_cast<uint8_t**>(set);
+    char keys[512] = ""; size_t len = 0;
+    if (head) tree_keys(*reinterpret_cast<uint8_t**>(head + 4), keyKind, keys, sizeof(keys), len);
+    logmsg("[loop] %s: %u [%s]", what, *reinterpret_cast<unsigned*>(set + 4), keys);
+}
+// Empties a std::set / std::map with the game's own _Erase_tree (frees nodes with its allocator).
+static void clear_tree(const char* what, uint8_t* set, uintptr_t eraseRva, int keyKind) {
+    log_tree(what, set, keyKind);
+    uint8_t* head = *reinterpret_cast<uint8_t**>(set);
+    if (!head || *reinterpret_cast<size_t*>(set + 4) == 0) return;
+    void* root = *reinterpret_cast<void**>(head + 4);
+    reinterpret_cast<eraseTree_t>(g_base + eraseRva)(set, nullptr, set, root);
+    *reinterpret_cast<uint8_t**>(head + 0) = head;                      // empty tree: every link points back at the head
+    *reinterpret_cast<uint8_t**>(head + 4) = head;
+    *reinterpret_cast<uint8_t**>(head + 8) = head;
+    *reinterpret_cast<size_t*>(set + 4) = 0;
+}
+static void loop_reset_run_records(uint8_t* g) {
+    uint8_t* ig = g + OFF_GE_ITEMGEN;
+    uint8_t* lg = g + OFF_GE_LEVELGEN;
+    log_tree("unique item types (fixed list)", ig + OFF_IG_UNIQUE_ITEM_TYPES, 4);
+    clear_tree("unique items reset", ig + OFF_IG_SPAWNED_UNIQUE_ITEMS, RVA_ERASE_TREE_INT, 4);
+    clear_tree("unique item effects reset", ig + OFF_IG_SPAWNED_UNIQUE_ATTRS, RVA_ERASE_TREE_INT, 4);
+    clear_tree("bosses met reset", lg + OFF_LG_SPAWNED_BOSSES, RVA_ERASE_TREE_ENTITY, 1);
+    clear_tree("champions reset", lg + OFF_LG_SPAWNED_CHAMPIONS, RVA_ERASE_TREE_CHAMP, 2);
+    clear_tree("floor themes reset", lg + OFF_LG_USED_LEVEL_FEELS, RVA_ERASE_TREE_INT, 4);
+    logmsg("[loop] thieves reset: %d", *reinterpret_cast<int*>(lg + OFF_LG_THIEVES_SPAWNED));
+    *reinterpret_cast<int*>(lg + OFF_LG_THIEVES_SPAWNED) = 0;
+}
+static void loop_apply_resets(void* ge) {
+    uint8_t* g = reinterpret_cast<uint8_t*>(ge);
+    uint8_t* lg = g + OFF_GE_LEVELGEN;
+    loop_reset_run_records(g);                                                // a loop starts with fresh once-per-run records
+    const uint32_t spawned = clear_bool_vector(lg + OFF_LG_HAVE_SPAWNED_FAIRY);   // every loop finds its caged fairies again
+    uint32_t saved = 0;
+    if (g_loopResetShop) {
+        *(g + OFF_GE_SHOP_ANGERED) = 0;
+        *reinterpret_cast<int*>(g + OFF_GE_SHOP_CHASE_COUNT) = 0;
+        *reinterpret_cast<int16_t*>(g + OFF_GE_SHOP_CHASE_TIMER) = 0;
+    }
+    int spentWas = *reinterpret_cast<int*>(g + OFF_GE_GOLD_SPENT_AT_SHOPS);
+    if (g_loopResetShopSize) {
+        *reinterpret_cast<int*>(g + OFF_GE_GOLD_SPENT_AT_SHOPS) = 0;
+        *reinterpret_cast<int*>(lg + OFF_LG_SHOP_LEVEL) = 0;
+    }
+    int forgiven = 0;
+    if (g_loopResetShrines) {
+        int* pb = *reinterpret_cast<int**>(g + OFF_GE_PIETIES);
+        int* pe = *reinterpret_cast<int**>(g + OFF_GE_PIETIES + 4);
+        for (int* p = pb; pb && p < pe; ++p) if (*p < 0) { *p = 0; ++forgiven; }
+    }
+    if (!g_loopKeepFairies) {
+        saved = clear_bool_vector(lg + OFF_LG_FAIRIES_SAVED);
+        clear_bool_vector(g + OFF_GE_FAIRIES_SAVED);
+        g_fairyBlessCount = 0;
+    }
+    if (g_loopLoseGold) {
+        *reinterpret_cast<int*>(g + OFF_GE_GOLD) = 0;
+        *reinterpret_cast<int*>(g + OFF_GE_GOLD_RESERVE) = 0;
+        uint8_t* pb = *reinterpret_cast<uint8_t**>(g + OFF_GE_PLAYERS_BEGIN);
+        uint8_t* pe = *reinterpret_cast<uint8_t**>(g + OFF_GE_PLAYERS_END);
+        for (uint8_t* e = pb; pb && pe && e < pe; e += PLAYER_VEC_STRIDE)
+            if (uint8_t* pl = *reinterpret_cast<uint8_t**>(e)) *reinterpret_cast<int*>(pl + OFF_PLAYER_GOLDCOUNT) = 0;
+    }
+    logmsg("[loop] carry-over: shop size %s (%d gold spent), shop %s, shrines %s (%d forgiven), fairies %s (spawned bits %x, saved bits %x), gold %s",
+           g_loopResetShopSize ? "reset" : "kept", spentWas, g_loopResetShop ? "reset" : "kept", g_loopResetShrines ? "reset" : "kept", forgiven,
+           g_loopKeepFairies ? "kept" : "cleared", spawned, saved, g_loopLoseGold ? "lost" : "kept");
+}
+// Loop restart prep: NG+ ON, a campfire intermission, then the loop start floor. Each call = one
+// completed cycle, so bump the loop counter that drives the escalating monster scaling. Called once
+// per real boss-win loop (SP via loop_prep, MP via server_loop_now); the win detection clears the
+// victory flag so it can't double-fire. NOT called by the F11 debug warp (that uses
+// prep_transition_core directly).
 static void loop_prep_core(void* ge) {
     InterlockedIncrement(&g_loopCount);            // we are now entering the next loop number
-    g_fairyBlessCount = 0;                          // clear stacked fairy blessings each cycle (no unbounded growth)
     bool ng = ngplus_active();                      // NG+ only once the loop number reaches start_difficulty
     logmsg("[loop] entering loop #%ld (NG+=%d, scaling starts loop #%d, harderBy=%.1f%%)",
            current_loop_number(), ng ? 1 : 0, g_scalingStartsAt, g_harderByPct);
-    prep_transition_core(ge, g_loopStartFloor, ng);
+    loop_apply_resets(ge);
+    prep_transition_core(ge, g_loopStartFloor, ng, true);
 }
 static void loop_prep(void* ge) {
     if (!ge) return;
@@ -2145,7 +2501,7 @@ static void dump_player_full(void* ge, const char* fname) {
 // F11 test path: prep + actually trigger the regeneration via the dev debug-warp primitive.
 static void do_loop_warp(void* ge) {
     if (!ge) return;
-    prep_transition_core(ge, g_warpFloor, false); // F11: warp to the chosen floor, NO NG+ (clean debug warp)
+    prep_transition_core(ge, g_warpFloor, false, false); // F11: warp to the chosen floor, NO NG+ (clean debug warp)
     logmsg("[loop] F11 WARP: floorIndex<-%d, NG+ off, ge=%p", g_warpFloor, ge);
     call_client_loadNextLevel(reinterpret_cast<uint8_t*>(ge) - OFF_CLIENT_GE, nullptr);
     clear_victory_state(ge);                      // after regen: drop any victory immunity
@@ -2168,6 +2524,7 @@ static void client_loop_now(void* client) {
 // on a real win. When we see it (and looping is on), clear it and warp-restart instead of credits.
 static bool win_maybe_loop(void* client) {
     if (!g_loop || !client) return false;
+    if (*(reinterpret_cast<uint8_t*>(client) + OFF_CLIENT_GE + OFF_GE_NETWORKED)) return false;   // MP: the host loops
     void* credits = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(client) + OFF_CLIENT_CREDITS);
     if (!credits) return false;
     uint8_t* active = reinterpret_cast<uint8_t*>(credits) + OFF_CREDITS_ACTIVE;
@@ -2312,12 +2669,19 @@ static void __cdecl step_frame(void* client) {
     // Boss defeated with looping on -> the Cutscene::trigger hook skipped the ending and set this flag.
     // Single-player loops here on the client GE; an MP host instead consumes it on the server thread
     // (gated SP-only via g_lastServerStep so the two never both fire).
-    if (g_loop && g_bossLoopRequest && (GetTickCount() - g_lastServerStep > 500) && client) {
+    // A game in a multiplayer session (host or client) never loops here: only the host's server does.
+    if (g_loop && g_bossLoopRequest && (GetTickCount() - g_lastServerStep > 500) && client
+        && !*(reinterpret_cast<uint8_t*>(client) + OFF_CLIENT_GE + OFF_GE_NETWORKED)) {
         InterlockedExchange(&g_bossLoopRequest, 0);
         logmsg("[loop] boss defeated (cutscene skipped) -> SP client loop");
         client_loop_now(client);
         return;
     }
+    // In a multiplayer game the boss can die on this game too (a client): the hook swallowed the ending
+    // here as well, but the host loops everyone, so drop the request rather than keep it for later.
+    if (g_bossLoopRequest && client && *(reinterpret_cast<uint8_t*>(client) + OFF_CLIENT_GE + OFF_GE_NETWORKED)
+        && GetTickCount() - g_lastServerStep > 500)
+        InterlockedExchange(&g_bossLoopRequest, 0);
     if (win_maybe_loop(client)) return;          // boss-win this frame -> looped instead of credits
     if (!g_loopTestWarp) return;
     if (g_ge) {                                  // diagnostic: surface the stuck damage-skip guard
@@ -2373,7 +2737,7 @@ __declspec(naked) static void det_step() {
 static void server_warp_now(void* server) {
     if (!server) return;
     void* sge = reinterpret_cast<uint8_t*>(server) + OFF_SERVER_GE;
-    prep_transition_core(sge, g_warpFloor, false);   // warp to the chosen floor, NO NG+ (clean debug warp)
+    prep_transition_core(sge, g_warpFloor, false, false);   // warp to the chosen floor, NO NG+ (clean debug warp)
     logmsg("[loop] MP server warp: server=%p sge=%p floor<-%d (NG+ off)", server, sge, g_warpFloor);
     call_server_loadNextLevel(server);               // regenerate + net-sync all clients
     clear_victory_state(sge);                        // drop any victory immortal/walk on server players
@@ -2932,7 +3296,7 @@ static void install_woodsman_axe_kit() {
     logmsg("[woodsman] starting weapon: brown axe instead of the club %s", ok ? "patched" : "FAILED");
 }
 // ---- Small bomb (the Woodsman's bomb) -------------------------------------------------------------
-// A weaker, yellow bomb: 15 damage (30 with the explosion gloves), doesn't break walls, can't be made into
+// A weaker, yellow bomb: 20 damage (40 with the explosion gloves), doesn't break walls, can't be made into
 // bomb arrows, worth little to The Deranged, and stacks apart from regular bombs. It's a regular bomb
 // (ITEMTYPE_BOMB) flagged by Item+0x20b, a padding byte between Item::droppable and Item::itemType that
 // nothing in the game reads or writes. The game's item-type numbers come in fixed ranges with tables
@@ -2947,7 +3311,7 @@ static void install_woodsman_axe_kit() {
 // Everyone in a game needs the mod (as for the whole Woodsman class).
 static const size_t OFF_ITEM_SMALL = 0x20b;
 static const size_t OFF_PLAYER_CURRWEAPON_SB = 0x76b8;   // Player::currWeapon (raw ptr)
-static const int    SMALL_BOMB_DAMAGE = 15;
+static const int    SMALL_BOMB_DAMAGE = 20;
 static const int    SMALL_SAVE_BIT  = 0x40000000;   // on Item::count while saving
 static const uint32_t SMALL_NET_BIT = 0x00200000;   // in the item's net state flags (Item+0x70)
 static bool is_small_bomb(const void* item) {
@@ -2964,6 +3328,7 @@ static bool is_small_bomb_proj(const uint8_t* p) {
     return p && p[0x1f8] == 14 && (is_small_bomb(*reinterpret_cast<void* const*>(p + 0x284)) || p[OFF_PROJ_SMALL_NET] == 1);
 }
 typedef void* (__fastcall *sbStrAssign_t)(void* self, void* edx, const char* p, size_t n);
+typedef void  (__fastcall *thisOnly_t)(void* self, void* edx);
 // Name, description, yellow tint and a low value for a small bomb (no-op on anything else).
 static void small_bomb_dress(uint8_t* item) {
     if (!is_small_bomb(item)) return;
@@ -2971,6 +3336,10 @@ static void small_bomb_dress(uint8_t* item) {
     static const char kName[] = "Small Bomb", kDesc[] = "Packs a little punch.";
     assign(item + 0x480, nullptr, kName, sizeof(kName) - 1);
     assign(item + 0x498, nullptr, kDesc, sizeof(kDesc) - 1);
+    // The hover text box was already built from the bomb's name (setNameAndDescription builds it last),
+    // so rebuild it: Item::updateTextBox (thiscall, no args) reads the name and description again and
+    // writes the stat line (see det_textBoxBomb).
+    reinterpret_cast<thisOnly_t>(g_base + 0x0022db00)(item, nullptr);
 }
 // Yellow recolour. A tint can't turn the blue-grey bomb yellow (it only multiplies), so the small bomb's
 // sprites draw from a recoloured copy of their own sheet: the first time one draws, its sf::Texture is
@@ -3038,7 +3407,6 @@ static void __cdecl small_bomb_item_sprites(uint8_t* item) {
 typedef void* (__fastcall *itemCtor_t)(void* self, void* edx, void* level, float x, float y, int type, int count);
 typedef void* (__fastcall *itemCopyCtor_t)(void* self, void* edx, const void* src);
 typedef bool  (__fastcall *setNameDesc_t)(void* self, void* edx, int b);
-typedef void  (__fastcall *thisOnly_t)(void* self, void* edx);
 typedef void  (__fastcall *thisPtr_t)(void* self, void* edx, void* p);
 typedef void* (__fastcall *getState_t)(void* self, void* edx);
 static itemCtor_t     g_itemCtorTramp = nullptr;
@@ -3220,9 +3588,9 @@ static void __cdecl small_bomb_explosion(const uint8_t* proj, uint8_t* spell) {
 static void small_bomb_set_damage(const uint8_t* proj, uint8_t* spell) {
     if (!spell || !(is_small_bomb_proj(proj) || shadow_small_proj(proj))) return;
     // SpellEntity damage is min + rand % (max - min + 1). A regular bomb sets only min (99) and keeps the
-    // ctor's max (2), which rolls 99-194. Small: exactly 15, or 30 with the explosion gloves
+    // ctor's max (2), which rolls 99-194. Small: exactly 20, or 40 with the explosion gloves
     // (Projectile::extraExplosive, +0x2a1), which double min right after this.
-    // Bomber level 4 (Contact Fuse) doubles it too: 30, or 60 with the gloves.
+    // Bomber level 4 (Contact Fuse) doubles it too: 40, or 80 with the gloves.
     int dmg = SMALL_BOMB_DAMAGE;
     if (bomber_level_of(*reinterpret_cast<void* const*>(proj + 0x2a4)) >= 4) dmg *= 2;
     *reinterpret_cast<int*>(spell + 0x1fc) = dmg;                                     // minDamage
@@ -3337,6 +3705,117 @@ __declspec(naked) static void det_useBomb() {
         jmp  dword ptr [g_useNothing]
     }
 }
+// Item::updateTextBox: the bomb case (type 0x64) puts the stat line "99 Damage On Explosion" in a
+// message at [ebp-0x70] (`mov [ebp-0x70],0; mov [ebp-0x6c],<text>`). A small bomb gets its own line.
+// The first 7 bytes (the [ebp-0x70] store) are replaced, so the relocated text address isn't touched.
+// edi = this item.
+static const char kSmallBombStat[] = "20 Damage On Explosion";
+static uintptr_t g_textBoxBombResume = 0;   // the vanilla `mov [ebp-0x6c], <99 text>`
+static uintptr_t g_textBoxBombSkip   = 0;   // just past it
+__declspec(naked) static void det_textBoxBomb() {
+    __asm {
+        mov  dword ptr [ebp-0x70], 0             // the replaced store
+        cmp  byte ptr [edi+0x20b], 1             // a small bomb (the type is already 0x64 here)
+        jne  vanilla
+        mov  dword ptr [ebp-0x6c], offset kSmallBombStat
+        jmp  dword ptr [g_textBoxBombSkip]
+    vanilla:
+        jmp  dword ptr [g_textBoxBombResume]
+    }
+}
+// ---- Forgiving shrine breaking (Shackled, Scholar) ----------------------------------------------------------
+// Shrine::destroyEffect takes 200 from the god's piety (`add eax,-200` at 0x387b84, eax = the piety,
+// edx = Shrine::godType). The Shackled's piety only grows 1 per uncurse scroll and the Scholar's 2 per
+// scroll, so that debt never clears in a run. With the option on they lose 8 and 30 instead. Runs where
+// the shrine breaks (the host), so players without the mod are covered.
+static const int GOD_CURSE_TYPE = 4, GOD_SPELL_TYPE = 5;
+__declspec(naked) static void det_shrineBreakCost() {
+    __asm {
+        cmp  byte ptr [g_gentleShrineBreak], 0
+        je   full
+        cmp  edx, GOD_CURSE_TYPE
+        jne  notcurse
+        sub  eax, 8
+        ret
+    notcurse:
+        cmp  edx, GOD_SPELL_TYPE
+        jne  full
+        sub  eax, 30
+        ret
+    full:
+        sub  eax, 200
+        ret
+    }
+}
+// ---- Keep Enchant buffs at the campfire ---------------------------------------------------------------------
+// Player::setLevel, entering an intermission (Level::intermission), ends every status effect except Healing,
+// Poison and Dead: the loop at 0x6c7440 runs StatusEffect::startOrEndEffect(0) on the rest. With the option on,
+// the Enchant self-buffs (STATUS_ENCHANTED_FIRE 25, ICE 26, ELEC 27) skip that too, the same as the kept three.
+// The hook replaces `cmp byte [ecx+0x210],0` (lastUntilExitLevel, 7 bytes), ecx = the StatusEffect. eax is free
+// there (every path after it reloads eax). Host setting, synced like the rest.
+static const int STATUS_ENCHANTED_FIRE = 25, STATUS_ENCHANTED_ELEC = 27;
+static uintptr_t g_campfireStatusResume = 0;   // = g_base + 0x002c744a (the jne after the stolen cmp)
+static uintptr_t g_campfireStatusKeep   = 0;   // = g_base + 0x002c7464 (next effect, this one kept)
+__declspec(naked) static void det_campfireStatus() {
+    __asm {
+        cmp  byte ptr [g_keepEnchants], 0
+        je   vanilla
+        mov  eax, [ecx+4]                        // StatusEffect::type
+        cmp  eax, STATUS_ENCHANTED_FIRE
+        jb   vanilla
+        cmp  eax, STATUS_ENCHANTED_ELEC
+        ja   vanilla
+        jmp  dword ptr [g_campfireStatusKeep]
+    vanilla:
+        cmp  byte ptr [ecx+0x210], 0             // the stolen instruction (lastUntilExitLevel)
+        jmp  dword ptr [g_campfireStatusResume]
+    }
+}
+static void install_keep_enchants() {
+    const uint8_t pro[7] = {0x80, 0xB9, 0x10, 0x02, 0x00, 0x00, 0x00};   // cmp byte [ecx+0x210],0
+    g_campfireStatusResume = g_base + 0x002c744a;
+    g_campfireStatusKeep   = g_base + 0x002c7464;
+    void* t = install_detour(0x002c7443, (void*)&det_campfireStatus, 7, pro, 7);
+    logmsg("[mage] keep enchants at campfire hook %s (on=%d)", t ? "installed" : "FAILED", (int)g_keepEnchants);
+}
+// ---- Charm self-enchant gives Intelligence --------------------------------------------------------------------
+// Player::enchant (0x2fec00) switches on the spell id (byte [skill+2]). Magic Missile (8) adds STATUS_STRENGTH
+// at 2.0 for 1200 frames (Unit::addStatusEffect, magnitude in xmm3). Charm (14) has no case and falls to the
+// fallback at 0x2ff36a (a log line, then a 60-frame STATUS_FROZEN at 0.05). This sends Charm to the same buff
+// with STATUS_MAGIC_POWER instead, which StatusEffect::startOrEndEffect adds to statBonuses[5], Intelligence.
+// At the hook ebx = the player, esi = the skill. The tail at 0x2ff3e6 builds the null instigator and calls
+// addStatusEffect, expecting `sub esp,8; mov eax,esp; push duration; push type` already done.
+static float g_charmEnchantInt = 2.0f;   // the same 2.0 as Magic Missile's Strength (a variable, for the asm load)
+static void*     g_enchantDefaultTramp = nullptr;   // the stolen `cmp dword [log level],3`, then back
+static uintptr_t g_enchantAddStatus    = 0;         // = g_base + 0x002ff3e6
+__declspec(naked) static void det_enchantDefault() {
+    __asm {
+        cmp  byte ptr [esi+2], 14                // SKILL_CHARM
+        jne  vanilla
+        movss xmm3, dword ptr [g_charmEnchantInt]
+        sub  esp, 8
+        mov  eax, esp
+        push 0x4b0                               // CHARM_ENCHANT_FRAMES
+        push 1                                   // STATUS_MAGIC_POWER
+        jmp  dword ptr [g_enchantAddStatus]
+    vanilla:
+        jmp  dword ptr [g_enchantDefaultTramp]
+    }
+}
+static void install_charm_enchant() {
+    const uint8_t pro[2] = {0x83, 0x3D};   // cmp dword ptr [imm32], imm8 (the address is relocated, so not compared)
+    g_enchantAddStatus = g_base + 0x002ff3e6;
+    g_enchantDefaultTramp = install_detour(0x002ff36a, (void*)&det_enchantDefault, 7, pro, 2);
+    logmsg("[mage] charm enchant INT hook %s", g_enchantDefaultTramp ? "installed" : "FAILED");
+}
+static void install_gentle_shrine_break() {
+    const uint8_t was[5] = {0x05, 0x38, 0xFF, 0xFF, 0xFF};     // add eax, -200
+    uint8_t now[5] = {0xE8};
+    *reinterpret_cast<int32_t*>(now + 1) =
+        static_cast<int32_t>(reinterpret_cast<uint8_t*>(&det_shrineBreakCost) - reinterpret_cast<uint8_t*>(g_base + 0x00387b84 + 5));
+    bool ok = patch_replace("shrine break piety cost", 0x00387b84, was, now, sizeof(was));
+    logmsg("[shrine] break cost hook %s (gentle=%d)", ok ? "patched" : "FAILED", (int)g_gentleShrineBreak);
+}
 static void install_small_bomb() {
     const uint8_t pro[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};       // push ebp; mov ebp,esp; push -1
     const uint8_t costPro[5] = {0x55, 0x8B, 0xEC, 0x51, 0x53};   // push ebp; mov ebp,esp; push ecx; push ebx
@@ -3391,6 +3870,10 @@ static void install_small_bomb() {
     g_useNothing  = g_base + 0x0022448b;   // "not used" exit
     const uint8_t u[] = {0x83,0xF8,0x64,0x0F,0x85,0xA5,0x01,0x00,0x00};                // cmp eax,0x64; jne +0x1a5
     jmpPatch("use: no small bomb arrows", 0x0022576f, u, sizeof(u), 0xE9, (void*)&det_useBomb);
+    g_textBoxBombResume = g_base + 0x0022dec3;
+    g_textBoxBombSkip   = g_base + 0x0022deca;
+    const uint8_t tb[] = {0xC7,0x45,0x90,0x00,0x00,0x00,0x00};                          // mov [ebp-0x70],0
+    jmpPatch("text box: small bomb damage line", 0x0022debc, tb, sizeof(tb), 0xE9, (void*)&det_textBoxBomb);
 }
 // The Woodsman starts with 5 small bombs, and so does a Random character that rolled the Bomber tree
 // (with random_match_weapon on). Equipped as the ranged weapon unless there already is one (a bow).
@@ -3428,6 +3911,35 @@ static const char* item_name(const void* item) {     // Item::name, std::string 
     return *reinterpret_cast<const uint32_t*>(str + 0x14) >= 16 ? *reinterpret_cast<const char* const*>(str)
                                                               : reinterpret_cast<const char*>(str);
 }
+// Give an item an attribute the way the Equip shrine gives its Thor's Hammer the Lightning one
+// (Shrine::stepEquip 0x784752): operator new(0xd0), ItemAttribute::ItemAttribute(type) (thiscall,
+// the value in xmm2, ret 4), then Item::addAttribute(attr) (thiscall, ret 4), which keeps the pointer.
+static const int ATTRIBUTE_LIGHTNING = 66;
+static void add_item_attribute(void* item, int type) {
+    void* (__cdecl *gameNew)(size_t) = reinterpret_cast<void* (__cdecl*)(size_t)>(g_base + 0x004ccfa2);
+    void* attr = gameNew(0xd0);
+    if (!attr) return;
+    int attrType = type;
+    uintptr_t attrCtor = g_base + 0x00235fb0, addAttr = g_base + 0x002234c0;
+    __asm {
+        xorps xmm2, xmm2
+        push  attrType
+        mov   ecx, attr
+        call  attrCtor
+        push  eax
+        mov   ecx, item
+        call  addAttr
+    }
+}
+// Thor's Hammer made like the Equip shrine's: a god gift (Item::godGift +0x200) with Lightning.
+static void thor_hammer_dress(void* item) {
+    uint8_t* it = static_cast<uint8_t*>(item);
+    it[0x200] = 1;
+    auto count = [&]() { return (int)((*reinterpret_cast<uintptr_t*>(it + 0x214) - *reinterpret_cast<uintptr_t*>(it + 0x210)) / 4); };
+    const int before = count();
+    add_item_attribute(item, ATTRIBUTE_LIGHTNING);
+    logmsg("[thor] hammer %p: attributes %d -> %d", item, before, count());
+}
 static void give_bag_item(void* player, int type, int count, int skill = -1) {
     void* level = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(player) + OFF_ENT_LEVEL2);
     if (!level) return;
@@ -3437,6 +3949,7 @@ static void give_bag_item(void* player, int type, int count, int skill = -1) {
     make_item_shared(&sp, &level, &x, &y, &type, &count);
     if (!sp[0]) return;
     if (skill >= 0 && g_realSetSkill) reinterpret_cast<void (__fastcall*)(void*, void*, int)>(g_realSetSkill)(sp[0], nullptr, skill);
+    if (type == 90) thor_hammer_dress(sp[0]);
     logmsg("[debug] start kit: %d x%d \"%s\"", type, count, item_name(sp[0]));
     g_addEntityTramp(level, &sp);
     if (sp[1]) InterlockedIncrement(reinterpret_cast<long*>((uint8_t*)sp[1] + 4));
@@ -4743,6 +5256,9 @@ static void spell_tick() {
         int n, at = -1; const uint8_t* const* sk = player_skills(p, &n);
         for (int k = 0; k < n; k++) if (sk[k] == c.skill) at = k;
         if (at < 0) { logmsg("[brutalist] party: shadow's %s skipped (that spell is gone)", d.name); continue; }
+        // Skill +0x0 is `equipped`: the cast functions read the current spell only if it's equipped (else they
+        // read through null, e.g. Player::castFrostNova+0x178 -> [0+0x71c]). Unequipped in those 40 frames: skip.
+        if (!c.skill[0]) { logmsg("[brutalist] party: shadow's %s skipped (that spell was unequipped)", d.name); continue; }
         int* cur = reinterpret_cast<int*>(p + 0x8a0);
         const int wasCur = *cur;
         *cur = at;
@@ -4797,8 +5313,10 @@ static void* g_healCircleTramp = nullptr;
 // Bomber level 3: a blast from your bomb skips players (you and allies) altogether. The explosion case of
 // doCollision pushes the target away before it hurts it, so the knockback (and the damage of hitting a
 // wall from it) is only avoided by skipping the collision. `other` is doCollision's const shared_ptr<Entity>&.
+static bool thor_bolt_skips(const uint8_t* spell, void* const* other);   // (Fix Thor's Hammer, below)
 static int __cdecl bomber_blast_skips(const uint8_t* spell, void* const* other) {
     if (!other || !*other) return 0;
+    if (thor_bolt_skips(spell, other)) return 1;        // Thor's Hammer bolts spare you and your side
     if (!bomb_blast_spares(spell) || !is_player_any(*other)) return 0;
     const void* thrower = bomb_blast_thrower(spell);
     static const void* lastSpell = nullptr; static const void* lastPlayer = nullptr;
@@ -5505,6 +6023,48 @@ __declspec(naked) static void stub_foodStatus() {   // replaces `call Unit::addS
         jmp  dword ptr [g_foodStatusRet]
     }
 }
+// Snake Eater (background 10, Player+0x824) eats the rotten chicken safely: Item::use's
+// `addStatusEffect(STATUS_POISON, 7200 frames)` at 0x225bf9 is dropped and they heal 10 instead. Everyone
+// else is still poisoned. The Scavenger 3 bonus (+4) applies after either way.
+static const int BG_SNAKEEATER = 10, SNAKEEATER_ROTTEN_HEAL = 10;
+static int g_rottenSkipped = 0;
+static uint32_t g_rottenXmm3 = 0;   // addStatusEffect's magnitude, kept across the C check
+static int __cdecl snakeeater_rotten(uint8_t* p) {
+    if (!p || p[0x824] != BG_SNAKEEATER) return 0;
+    void** vt = *reinterpret_cast<void***>(p);
+    reinterpret_cast<playerHeal_t>(vt[0x6c / 4])(p, nullptr, SNAKEEATER_ROTTEN_HEAL);   // Player::heal
+    logmsg("[snakeeater] rotten chicken: +%d, no poison", SNAKEEATER_ROTTEN_HEAL);
+    return 1;
+}
+__declspec(naked) static void stub_rottenChicken() {   // replaces `call Unit::addStatusEffect` (ecx = player, ret 0x10)
+    __asm {
+        pop  dword ptr [g_foodStatusRet]
+        mov  dword ptr [g_foodStatusPlayer], ecx
+        movss dword ptr [g_rottenXmm3], xmm3
+        pushad
+        push ecx
+        call snakeeater_rotten
+        add  esp, 4
+        mov  dword ptr [g_rottenSkipped], eax
+        popad
+        movss xmm3, dword ptr [g_rottenXmm3]
+        cmp  dword ptr [g_rottenSkipped], 0
+        je   poison
+        add  esp, 0x10                  // the type, duration and (null) instigator shared_ptr
+        jmp  after
+    poison:
+        mov  eax, g_base
+        add  eax, 0x003e7f40
+        call eax
+    after:
+        pushad
+        push dword ptr [g_foodStatusPlayer]
+        call scavenger_food_status
+        add  esp, 4
+        popad
+        jmp  dword ptr [g_foodStatusRet]
+    }
+}
 typedef bool (__fastcall *haveKey_t)(void* self, void* edx);
 typedef void (__fastcall *removeKey_t)(void* self, void* edx);
 static haveKey_t g_haveKeyTramp = nullptr;
@@ -5615,7 +6175,7 @@ static void install_woods_trees() {
     g_haveKeyTramp   = reinterpret_cast<haveKey_t>(install_detour(0x003006e0, (void*)&det_haveBossKey, 8, haveK, 8));
     g_removeKeyTramp = reinterpret_cast<removeKey_t>(install_detour(0x003006f0, (void*)&det_removeBossKey, 8, remK, 8));
     g_useItemTramp   = install_detour(0x00380570, (void*)&det_shrineUseItem, 5, pro, 5);
-    const bool fr = redirect_call(0x00225bf9, g_base + 0x003e7f40, (void*)&stub_foodStatus);   // rotten chicken
+    const bool fr = redirect_call(0x00225bf9, g_base + 0x003e7f40, (void*)&stub_rottenChicken);   // rotten chicken
     const bool fe = redirect_call(0x00225d57, g_base + 0x003e7f40, (void*)&stub_foodStatus);   // cooked eye
     logmsg("[scavenger] food heal: rotten chicken %d, cooked eye %d", fr, fe);
     // Party: the game's afterimage attack builds its shadow weapon as a copy of yours (Weapon's copy ctor),
@@ -5672,6 +6232,11 @@ static void __cdecl axe_charge_apply(uint8_t* player, const uint8_t* props, uint
     if (props[0x5c] & 0x80) {                                      // club: stock behaviour, unchanged
         if (player[0x9e9]) {                                       // clubCanCharge
             weapon[0x28c] = 1;                                     // chargingAttack
+            // Thor's Hammer (a club only through install_thor_hammer_club) swings with player-heavy-swing,
+            // which has no charge keyframe, so it holds where an axe swing does.
+            const uint8_t* script = *reinterpret_cast<const uint8_t* const*>(weapon + OFF_WEAPON_ATTACKSCRIPT);
+            if (game_str_is(props, "thunder-hammer") && script && game_str_is(script, "player-heavy-swing"))
+                *reinterpret_cast<int*>(weapon + 0x290) = AXE_CHARGE_KEYFRAME;
             if (player[0x9eb]) {                                   // clubFastCharge
                 uint8_t* cw = *reinterpret_cast<uint8_t**>(player + OFF_PLAYER_CURRWEAPON);
                 *reinterpret_cast<int*>(cw + 0x294) = 0x28;        // chargeAttackTimer head start
@@ -6449,6 +7014,167 @@ static bool axe_patch(const char* name, uintptr_t rva, const uint8_t* expect, in
     logmsg("[axe] %s %s", name, ok ? "patched" : "FAILED");
     return ok;
 }
+// Fix Thor's Hammer ([player] fix_thor_hammer, on by default, live).
+//   Club: its "thunder-hammer" WeaponProperties have type-flags 0, so stock it gets none of the Club tree.
+// Weapon::initializeWeaponProperties(const string& name) gives every Weapon its own heap copy of the named
+// properties (Weapon+0x31c), so we let it run, then set the club bit (0x80 at +0x5c) on that copy. Every
+// club check (the stock ones and ours) reads that bit. It swings with player-heavy-swing (no charge
+// keyframe), so axe_charge_apply gives it the axe's. The Club Shockwave comes from Player::stopAttack (a club
+// released at full charge on the ground), so the hammer gets the whole tree, Shockwave included.
+//   Lightning: a weapon with ATTRIBUTE_LIGHTNING (the Equip shrine's hammer, and the debug kit's) calls a
+// bolt in Player::step (0x2e7948), but only on the swing AFTER a hit, at the enemy that hit remembered
+// (Unit::potentialTargets, filled by onCurrWeaponStopSwinging), and the bolt starts at the ceiling or 256
+// px up. The bolt (SPELL_LIGHTNING) reaches down at most 12 tiles from where it starts, so in an open room
+// it stopped about 64 px above the enemy. With the fix: the stock bolt is off (its getAttribute call at
+// 0x2e7957 answers "none"), and every swing that ends having hit a unit calls the bolt on that unit right
+// then, starting at most 160 px up, so it always reaches the floor under the enemy. Same spell, damage and
+// faction as stock.
+static const uintptr_t RVA_WEAPON_INIT_PROPS = 0x003f9b70;   // Weapon::initializeWeaponProperties (thiscall, ret 4)
+static const uintptr_t RVA_WEAPON_GET_ATTR   = 0x003f5970;   // Weapon::getAttribute(AttributeType) (thiscall, ret 4)
+static const uintptr_t RVA_STOP_SWINGING     = 0x003048b0;   // Player::onCurrWeaponStopSwinging() (thiscall)
+static const float THOR_BOLT_CLIMB = 256.0f;                 // as stock: start up to 256 px above the target
+// SPELL_LIGHTNING reaches at most 12 tiles down from where it starts (SpellEntity::initializeProperties,
+// `lea eax, [esi+0Ch]` at 0x3a63c1), less than the 256 px climb, so in an open room the stock bolt stopped in
+// mid-air. While we make our bolt and add it to the level (where it measures itself), that 12 is 24 (384 px).
+// It still stops at the first solid tile (the floor under the enemy). The Lightning spell and every other
+// bolt keep 12. Rift harness: 256 up, 272 long.
+static uint8_t* g_boltReachImm = nullptr;
+static const uint8_t THOR_BOLT_REACH_TILES = 24;
+static void bolt_reach(uint8_t tiles) {
+    if (!g_boltReachImm) return;
+    *g_boltReachImm = tiles;
+    FlushInstructionCache(GetCurrentProcess(), g_boltReachImm, 1);
+}
+typedef void (__fastcall *weaponInitProps_t)(void* self, void* edx, void* name);
+static weaponInitProps_t g_weaponInitPropsTramp = nullptr;
+static void __fastcall det_weaponInitProps(void* self, void* edx, void* name) {
+    g_weaponInitPropsTramp(self, edx, name);
+    uint8_t* props = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(self) + OFF_WEAPON_PROPS);
+    if (g_fixThorHammer && props && game_str_is(props, "thunder-hammer")) props[0x5c] |= 0x80;
+}
+static void* weapon_get_attr(void* weapon, int type) {
+    return reinterpret_cast<void* (__fastcall*)(void*, void*, int)>(g_base + RVA_WEAPON_GET_ATTR)(weapon, nullptr, type);
+}
+// Player::step's call to getAttribute(ATTRIBUTE_LIGHTNING): "none" while the fix is on (we cast it ourselves).
+static void* __fastcall stockBoltGetAttr(void* weapon, void* edx, int type) {
+    return g_fixThorHammer ? nullptr : weapon_get_attr(weapon, type);
+}
+static bool level_point_solid(void* level, float x, float y) {   // Level::isPointSolid: ecx, x in xmm1, y in xmm2
+    uintptr_t fn = g_base + 0x0024b240;
+    bool r;
+    __asm {
+        movss xmm1, x
+        movss xmm2, y
+        mov   ecx, level
+        call  fn
+        mov   r, al
+    }
+    return r;
+}
+// Our bolts, for a few seconds each (a bolt lasts well under one). SpellEntity::doCollision is where a spell
+// hurts what it touches, and neutral spells hurt everyone, so det_spellCollision skips the collision of our
+// bolts with players and anything on the players' side (FACTION_PLAYER: allies, summons, pets).
+struct ThorBolt { const void* spell; ULONGLONG until; };
+static ThorBolt g_thorBolts[16];
+static void thor_bolt_track(const void* spell) {
+    const ULONGLONG now = GetTickCount64();
+    ThorBolt* slot = &g_thorBolts[0];
+    for (auto& b : g_thorBolts) if (!b.spell || b.until < now) { slot = &b; break; }
+    slot->spell = spell; slot->until = now + 3000;
+}
+static bool thor_bolt_is_ours(const void* spell) {
+    const ULONGLONG now = GetTickCount64();
+    for (auto& b : g_thorBolts) if (b.spell == spell && b.until >= now) return true;
+    return false;
+}
+static bool thor_bolt_skips(const uint8_t* spell, void* const* other) {   // called from det_spellCollision
+    if (!spell || !other || !*other || *reinterpret_cast<const int*>(spell + 0x224) != 16) return false;   // SPELL_LIGHTNING
+    if (!thor_bolt_is_ours(spell)) return false;
+    const uint8_t* o = static_cast<const uint8_t*>(*other);
+    if (!o[0x161] || !(is_player_any(o) || *reinterpret_cast<const int*>(o + 0x158) == 0)) return false;   // a unit on our side
+    static const void* lastSpell = nullptr; static const void* lastUnit = nullptr;
+    if (lastSpell != spell || lastUnit != o) { lastSpell = spell; lastUnit = o; logmsg("[thor] bolt %p spares %p", spell, o); }
+    return true;
+}
+// The bolt, as Player::step builds it: make_shared<SpellEntity>(shared_from_unit(), SPELL_LIGHTNING, faction 2,
+// x, y) (0x3061a0: ecx = out, edx = &source, args &type &faction &x &y, caller pops), added to the level, with
+// its damage (+0x1fc / +0x200) from the player's stat 5.
+static void thor_cast_bolt(uint8_t* p, const uint8_t* target) {
+    void* level = *reinterpret_cast<void**>(p + OFF_ENT_LEVEL2);
+    if (!level) return;
+    const float tx = *reinterpret_cast<const float*>(target + 0xac), ty = *reinterpret_cast<const float*>(target + 0xb0);
+    const float cx = tx + *reinterpret_cast<const float*>(target + 0xc0) * 0.5f;   // the column the bolt is drawn in
+    float x = cx - 12.5f;
+    // Climb in 16 px steps to the last open spot under the ceiling. The bolt measures its length from the
+    // tile it starts in down to the first solid one, so one started inside the ceiling (as the stock climb
+    // does) has no length at all: under a low ceiling there was no bolt.
+    float y = ty;
+    while (y - 16.0f >= ty - THOR_BOLT_CLIMB && !level_point_solid(level, cx, y - 16.0f)) y -= 16.0f;
+    void* src[2] = { nullptr, nullptr };
+    void* res[2] = { nullptr, nullptr };
+    int spellType = 16, faction = 2;   // neutral, as stock: det_spellCollision keeps it off the player's side
+    uintptr_t fromUnit = g_base + 0x003ead70, makeSpell = g_base + 0x003061a0;
+    bolt_reach(THOR_BOLT_REACH_TILES);
+    __asm {
+        lea   eax, src
+        push  eax
+        mov   ecx, p
+        call  fromUnit
+        lea   eax, y
+        push  eax
+        lea   eax, x
+        push  eax
+        lea   eax, faction
+        push  eax
+        lea   eax, spellType
+        push  eax
+        lea   edx, src
+        lea   ecx, res
+        call  makeSpell
+        add   esp, 16
+    }
+    release_shared_block(src[1]);
+    uint8_t* spell = static_cast<uint8_t*>(res[0]);
+    if (!spell) { bolt_reach(12); release_shared_block(res[1]); return; }
+    g_addEntityTramp(level, res);   // the bolt measures itself here (SpellEntity::setLevel -> initializeProperties)
+    bolt_reach(12);
+    thor_bolt_track(spell);
+    auto getStat = reinterpret_cast<int (__fastcall*)(void*, void*, int)>(g_base + 0x002cbd40);
+    *reinterpret_cast<int*>(spell + 0x1fc) = 10 - (int)((float)getStat(p, nullptr, 5) * -0.5f);
+    *reinterpret_cast<int*>(spell + 0x200) = 13 - (int)((float)getStat(p, nullptr, 5) * -0.8f);
+    logmsg("[thor] lightning bolt at %.1f,%.1f (%.0f up, %.0f long) on %p at %.1f,%.1f", x, y, ty - y,
+           *reinterpret_cast<const float*>(spell + 0xc4), target, tx, ty);
+    release_shared_block(res[1]);
+}
+typedef void (__fastcall *stopSwinging_t)(void* self, void* edx);
+static stopSwinging_t g_stopSwingingTramp = nullptr;
+static void __fastcall det_stopSwinging(void* self, void* edx) {
+    uint8_t* p = static_cast<uint8_t*>(self);
+    uint8_t* w = p ? *reinterpret_cast<uint8_t**>(p + OFF_PLAYER_CURRWEAPON) : nullptr;
+    if (g_fixThorHammer && w && !p[0xa2] && weapon_get_attr(w, ATTRIBUTE_LIGHTNING)) {
+        uint8_t** b = *reinterpret_cast<uint8_t***>(w + 0x1c8);   // Weapon: units hit this swing (shared_ptr<Unit>)
+        uint8_t** e = *reinterpret_cast<uint8_t***>(w + 0x1cc);
+        if (b && e > b && b[0] && b[0][0x161] && !b[0][0xa2]) thor_cast_bolt(p, b[0]);   // isUnit, not dead
+    }
+    g_stopSwingingTramp(self, edx);
+}
+static void install_thor_hammer_club() {
+    const uint8_t pro[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};   // push ebp; mov ebp,esp; push -1
+    g_weaponInitPropsTramp = reinterpret_cast<weaponInitProps_t>(
+        install_detour(RVA_WEAPON_INIT_PROPS, (void*)&det_weaponInitProps, 5, pro, 5));
+    g_stopSwingingTramp = reinterpret_cast<stopSwinging_t>(
+        install_detour(RVA_STOP_SWINGING, (void*)&det_stopSwinging, 5, pro, 5));
+    bool sb = redirect_call(0x002e7957, g_base + RVA_WEAPON_GET_ATTR, (void*)&stockBoltGetAttr);
+    {   // the bolt's reach (12 tiles), written only around our own bolt's creation
+        uint8_t* at = reinterpret_cast<uint8_t*>(g_base + 0x003a63c1);
+        const uint8_t want[3] = {0x8D, 0x46, 0x0C};                      // lea eax, [esi+0Ch]
+        DWORD oldp;
+        if (memcmp(at, want, 3) == 0 && VirtualProtect(at, 3, PAGE_EXECUTE_READWRITE, &oldp)) g_boltReachImm = at + 2;
+    }
+    logmsg("[vultra] Fix Thor's Hammer: club flag %s, bolt on hit %s, stock bolt off %s, bolt reach %s (fix %d)",
+           g_weaponInitPropsTramp ? "installed" : "FAILED", g_stopSwingingTramp ? "installed" : "FAILED",
+           sb ? "installed" : "FAILED", g_boltReachImm ? "installed" : "FAILED", (int)g_fixThorHammer);
+}
 static void install_axe_tree() {
     // vtable copy (RTTI locator + 4 slots), with our initSkillStrings and levelUp.
     void** club = reinterpret_cast<void**>(g_base + RVA_CLUB_VTABLE);
@@ -6833,84 +7559,6 @@ static void __cdecl det_setStartingItems(void* spPtr, void* spCtrl) {
     give_debug_start_kit(spPtr);
 }
 
-// ---- LOOP: wrap floorIndex past the final floor instead of winning ------
-// Replaces the `inc [edi+0x3c0]` (floorIndex++) in loadNextLevel. We do the increment
-// ourselves; if the loop toggle is on and we just advanced past the final floor, reset
-// to floor 0 and engage New Game Plus, so the game loads level 1 again with the same
-// party (player objects persist across floor transitions) -- a true same-character loop.
-static uintptr_t g_floorResume = 0;
-static void __cdecl floor_inc_handler(void* ge) {
-    if (!ge) return;
-    int* fi = reinterpret_cast<int*>(reinterpret_cast<uint8_t*>(ge) + OFF_FLOORINDEX);
-    *fi += 1;                                  // the original `inc [edi+0x3c0]`
-    reload_if_ini_changed();
-    if (g_loop && *fi > FINAL_FLOOR) {
-        *fi = 0;
-        *(reinterpret_cast<uint8_t*>(ge) + OFF_GE_NEWGAMEPLUS) = 1;
-        logmsg("[vultra] LOOP: floorIndex passed %d -> wrapped to 0, New Game Plus engaged", FINAL_FLOOR);
-    }
-}
-__declspec(naked) static void det_floorInc() {
-    __asm {
-        pushad
-        pushfd
-        push edi                 // edi = GameEngine (this) at this site
-        call floor_inc_handler
-        add  esp, 4
-        popfd
-        popad
-        jmp  dword ptr [g_floorResume]
-    }
-}
-// Win-decision redirect: at the win, take the game's own "init a run" branch instead of
-// the "end" branch, with New Game Plus set, so the engine restarts the run (same players).
-static uintptr_t g_winInitPath = 0;
-static uintptr_t g_winEndPath = 0;
-__declspec(naked) static void det_winDecision() {
-    __asm {
-        mov  al, [edi+0x4c5]          // the original flag (edi = Client)
-        test al, al
-        jne  go_init                  // flag != 0 -> normal init branch
-        cmp  byte ptr g_loop, 0
-        je   go_end                   // loop off -> normal end (real win)
-        mov  byte ptr [edi+0x318], 1   // Client+0x24(GameEngine)+0x2f4 newGamePlus: engage NG+
-        jmp  go_init
-    go_init:
-        jmp  dword ptr [g_winInitPath]
-    go_end:
-        jmp  dword ptr [g_winEndPath]
-    }
-}
-static bool install_win_redirect() {
-    uint8_t* p = reinterpret_cast<uint8_t*>(g_base + RVA_WIN_DECISION_JE);
-    static const uint8_t expect[6] = {0x0F, 0x84, 0x99, 0x00, 0x00, 0x00};
-    if (memcmp(p, expect, 6) != 0) { logmsg("[vultra] loop win-redirect: byte mismatch, skipped"); return false; }
-    g_winInitPath = g_base + RVA_WIN_INIT_PATH;
-    g_winEndPath  = g_base + RVA_WIN_END_PATH;
-    DWORD oldp;
-    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &oldp)) return false;
-    p[0] = 0xE9;
-    *reinterpret_cast<int32_t*>(p + 1) = static_cast<int32_t>(reinterpret_cast<uint8_t*>(&det_winDecision) - (p + 5));
-    p[5] = 0x90;
-    VirtualProtect(p, 6, oldp, &oldp);
-    FlushInstructionCache(GetCurrentProcess(), p, 6);
-    return true;
-}
-static bool install_floor_wrap() {
-    uint8_t* p = reinterpret_cast<uint8_t*>(g_base + RVA_FLOOR_INC);
-    static const uint8_t expect[6] = {0xFF, 0x87, 0xC0, 0x03, 0x00, 0x00};
-    if (memcmp(p, expect, 6) != 0) { logmsg("[vultra] loop floor-wrap: byte mismatch, skipped"); return false; }
-    g_floorResume = g_base + RVA_FLOOR_INC_RESUME;
-    DWORD oldp;
-    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &oldp)) return false;
-    p[0] = 0xE9;
-    *reinterpret_cast<int32_t*>(p + 1) = static_cast<int32_t>(reinterpret_cast<uint8_t*>(&det_floorInc) - (p + 5));
-    p[5] = 0x90;                 // nop the leftover 6th byte
-    VirtualProtect(p, 6, oldp, &oldp);
-    FlushInstructionCache(GetCurrentProcess(), p, 6);
-    return true;
-}
-
 // ---- win-path tracer (logging only; set DIAG_WIN 0 to remove) -----------
 #if DIAG_WIN
 static void* g_csTramp = nullptr;   // createSaveState
@@ -7170,6 +7818,27 @@ static bool install_hook() {
         void* w = install_detour(RVA_WISP_INIT_FLAG, (void*)&det_wispForce, 7, wisp_pro, 7);
         logmsg("[vultra] wisp-force hook %s", w ? "installed" : "FAILED");
     }
+    // Wisp Curse damage: replace the curse wisp's damage roll in Wisp::doCollision.
+    {
+        const uint8_t dmg_pro[] = {0x8B, 0xB7, 0x14, 0x05, 0x00, 0x00, 0x8B, 0x8F, 0x18, 0x05, 0x00, 0x00};
+        g_wispDmgResume = g_base + RVA_WISP_DMG_ROLL + 12;
+        void* w = install_detour(RVA_WISP_DMG_ROLL, (void*)&det_wispDamage, 12, dmg_pro, 12);
+        logmsg("[vultra] wisp-damage hook %s (%d)", w ? "installed" : "FAILED", g_wispDamage);
+    }
+    // Wisp Curse light net sync (keyframed curse wisps, client-side path).
+    {
+        g_gameSinf = g_base + RVA_GAME_SINF;
+        const uint8_t gs_pro[9] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, 0x10};
+        // push ebp; mov ebp,esp; push -1; push <SEH handler> (an absolute address, relocated at load, so
+        // only the first 5 bytes are checked; the copied push stays correct in the trampoline)
+        const uint8_t ss_pro[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
+        const uint8_t ip_pro[7] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x56};
+        g_wispGetStateTramp = reinterpret_cast<wispGetState_t>(install_detour(RVA_WISP_GET_STATE, (void*)&det_wispGetState, 9, gs_pro, 9));
+        g_wispSetStateTramp = reinterpret_cast<wispSetState_t>(install_detour(RVA_WISP_SET_STATE, (void*)&det_wispSetState, 10, ss_pro, 5));
+        g_wispInterpTramp   = reinterpret_cast<wispInterp_t>(install_detour(RVA_WISP_INTERPOLATE, (void*)&det_wispInterp, 7, ip_pro, 7));
+        logmsg("[wisp] light net sync hooks %s/%s/%s", g_wispGetStateTramp ? "ok" : "FAILED",
+               g_wispSetStateTramp ? "ok" : "FAILED", g_wispInterpTramp ? "ok" : "FAILED");
+    }
 
     // Mage Rod<->Wand options (all live-toggleable). The weapon detour is installed unconditionally and
     // reads its flag live (writes ITEMTYPE_ROD when off, so it's vanilla); the skill-tree and zero-charge
@@ -7303,8 +7972,12 @@ static bool install_hook() {
     }
     // Axe skill tree (AffinityType 26) and the axe-only versions of the club/dagger perks.
     install_axe_tree();
+    install_thor_hammer_club(); // Thor's Hammer gets the club flag (Club tree applies)
     install_woodsman();   // the Woodsman class (class 7): picker entry, Houndmaster look, axe + Axe tree
     install_small_bomb(); // the Woodsman's small bomb (a flagged regular bomb)
+    install_gentle_shrine_break();
+    install_keep_enchants();
+    install_charm_enchant();
     install_woodsman_axe_kit();
     install_bomber_tree(); // the Woodsman's Bomber tree (AffinityType 27); after install_axe_tree
     install_woods_trees(); // Brutalist (28) and Scavenger (29)
@@ -7354,6 +8027,10 @@ static bool install_hook() {
                g_lobbyJoinedTramp ? "ok" : "FAILED", g_clientDisconnectTramp ? "ok" : "FAILED",
                g_lobbyCreatedTramp ? "ok" : "FAILED", g_updateLobbyTramp ? "ok" : "FAILED",
                register_lobby_listener() ? "ok" : "FAILED");
+        // Chat commands: /lobby (host sends everyone back to the lobby).
+        g_chatCmdTramp = reinterpret_cast<chatCmd_t>(
+            install_detour(RVA_SERVER_CHAT_COMMAND, (void*)&det_chatCmd, 5, step_pro, 5));
+        logmsg("[chat] /lobby command hook %s", g_chatCmdTramp ? "installed" : "FAILED");
         // Watch the game folder so an ini save (the manager's button) triggers the reload.
         HANDLE wt = CreateThread(nullptr, 0, ini_watch_thread, nullptr, 0, nullptr);
         if (wt) CloseHandle(wt);
@@ -7412,7 +8089,6 @@ static bool install_hook() {
     // flag and warp-restarts instead of rolling credits. No call-site redirect needed.
     // Old auto-restart experiments (kept for reference, not installed): forcing the initGameState
     // branch only re-inits forever. The working path is the warp primitive above.
-    (void)&install_floor_wrap; (void)&install_win_redirect;
 #if DIAG_WIN
     {
         const uint8_t pro[] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
