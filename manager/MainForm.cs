@@ -59,6 +59,9 @@ public class MainForm : Form
     NumericUpDown _spawnSpreadStartsNum = null!; // loop number the SPREAD increase begins at
     NumericUpDown _spawnSpreadMaxNum = null!;    // cap on the escalated spread (0 = no cap)
     CheckBox _gentleShrineCheck = null!;         // breaking a Shackled / Scholar shrine costs 8 / 30 favor
+    NumericUpDown _stagesNum = null!;            // Difficulty: floors per act (1-10, vanilla 3)
+    CheckBox _allEliteCheck = null!;             // Difficulty: every enemy is its elite version
+    NumericUpDown _bossesNum = null!;            // Difficulty: bosses in each act's boss fight (1-10)
     CheckBox _cursedBombCheck = null!;           // each player spawns with a permanently-cursed bomb
     CheckBox _fixThorCheck = null!;              // Thor's Hammer: club tree + lightning on every hit
     CheckBox _randWeaponCheck = null!;           // Random class: start weapon = first weapon skill tree
@@ -404,9 +407,9 @@ public class MainForm : Form
             body.Controls.Add(wispLoopSuffix);
         }
 
-        // ===== GAME MODE ===== (everything that is not looping)
+        // ===== DIFFICULTY ===== (Wisp Curse, fairies, shrines, act length, elites, bosses)
         {
-            var body = Section("GAME MODE").Body;
+            var body = Section("DIFFICULTY").Body;
             _forceWispCheck = new CheckBox {
                 Text = IniDocs.Title("force_wisp_curse"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(x0, 6), FlatStyle = FlatStyle.Flat };
@@ -467,7 +470,44 @@ public class MainForm : Form
             Tip(_gentleShrineCheck, IniDocs.Desc("gentle_shrine_break"));
             body.Controls.Add(_gentleShrineCheck);
 
-            int cursedBombY = gentleShrineY + rowH;
+            int stagesY = gentleShrineY + rowH;
+            string stagesTip = IniDocs.Desc("stages_per_act");
+            var stagesLbl = new Label { Text = IniDocs.Title("stages_per_act"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, stagesY + 4) };
+            Tip(stagesLbl, stagesTip);
+            body.Controls.Add(stagesLbl);
+            _stagesNum = new NumericUpDown {
+                Minimum = 1, Maximum = 10, Value = 3, Width = 56,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(stagesLbl), stagesY) };
+            Tip(_stagesNum, stagesTip);
+            body.Controls.Add(_stagesNum);
+
+            int eliteY = stagesY + rowH;
+            _allEliteCheck = new CheckBox {
+                Text = IniDocs.Title("all_elite_enemies"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, eliteY), FlatStyle = FlatStyle.Flat };
+            Tip(_allEliteCheck, IniDocs.Desc("all_elite_enemies"));
+            body.Controls.Add(_allEliteCheck);
+
+            int bossesY = eliteY + rowH;
+            string bossesTip = IniDocs.Desc("bosses_per_act");
+            var bossesLbl = new Label { Text = IniDocs.Title("bosses_per_act"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, bossesY + 4) };
+            Tip(bossesLbl, bossesTip);
+            body.Controls.Add(bossesLbl);
+            _bossesNum = new NumericUpDown {
+                Minimum = 1, Maximum = 10, Value = 1, Width = 56,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(bossesLbl), bossesY) };
+            Tip(_bossesNum, bossesTip);
+            body.Controls.Add(_bossesNum);
+        }
+
+        // ===== GAME MODE ===== (everything that is not looping or difficulty)
+        {
+            var body = Section("GAME MODE").Body;
+            int cursedBombY = 6;
             _cursedBombCheck = new CheckBox {
                 Text = IniDocs.Title("god_cursed_bomb"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(x0, cursedBombY), FlatStyle = FlatStyle.Flat };
@@ -674,6 +714,7 @@ public class MainForm : Form
         root.Controls.Add(footer, 0, 2);
 
         Controls.Add(root);
+        StyleChecks(this);         // visible check boxes on the dark background
         WireDirtyTracking(this);   // any input change flips the "unsaved changes" warning on
     }
 
@@ -705,6 +746,9 @@ public class MainForm : Form
         _cursedBombCheck.Checked = IniDocs.BoolValue("god_cursed_bomb");
         _fixThorCheck.Checked = IniDocs.BoolValue("fix_thor_hammer", true);
         _gentleShrineCheck.Checked = IniDocs.BoolValue("gentle_shrine_break");
+        _stagesNum.Value = ClampNum(IniDocs.IntValue("stages_per_act", 3), _stagesNum);
+        _allEliteCheck.Checked = IniDocs.BoolValue("all_elite_enemies");
+        _bossesNum.Value = ClampNum(IniDocs.IntValue("bosses_per_act", 1), _bossesNum);
         _randWeaponCheck.Checked = IniDocs.BoolValue("random_match_weapon");
         _randNoTreeCheck.Checked = IniDocs.BoolValue("random_no_tree_default");
         _randArcheryCheck.Checked = IniDocs.BoolValue("random_archery_bow");
@@ -812,6 +856,9 @@ public class MainForm : Form
         _cursedBombCheck.Checked = _inst.ReadCursedBomb();
         _fixThorCheck.Checked = _inst.ReadFixThorHammer();
         _gentleShrineCheck.Checked = _inst.ReadGentleShrineBreak();
+        _stagesNum.Value = ClampNum(_inst.ReadInt("difficulty", "stages_per_act", 3), _stagesNum);
+        _allEliteCheck.Checked = _inst.ReadBool("difficulty", "all_elite_enemies");
+        _bossesNum.Value = ClampNum(_inst.ReadInt("difficulty", "bosses_per_act", 1), _bossesNum);
         _randWeaponCheck.Checked = _inst.ReadRandomMatchWeapon();
         _randNoTreeCheck.Checked = _inst.ReadRandomNoTreeDefault();
         _randArcheryCheck.Checked = _inst.ReadRandomArcheryBow();
@@ -889,6 +936,39 @@ public class MainForm : Form
 
     void SetStatus(string msg, Color c) { _status.ForeColor = c; _status.Text = msg; }
 
+    // Flat check boxes draw a small grey box that all but vanishes on the dark background, and they
+    // ignore FlatAppearance colours for it. So every one gets its box painted over after the stock
+    // paint: an accent outline, filled with the accent and a white tick when checked.
+    static void StyleChecks(Control parent)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            if (c is CheckBox cb && cb.FlatStyle == FlatStyle.Flat) cb.Paint += PaintCheckBox;
+            if (c.HasChildren) StyleChecks(c);
+        }
+    }
+
+    static void PaintCheckBox(object? sender, PaintEventArgs e)
+    {
+        if (sender is not CheckBox cb) return;
+        float f = cb.DeviceDpi / 96f;
+        int size = (int)Math.Round(14 * f);
+        var box = new Rectangle(0, (cb.Height - size) / 2, size, size);
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var bg = new SolidBrush(cb.Checked ? Accent : Panel)) g.FillRectangle(bg, box);
+        using (var pen = new Pen(cb.Enabled ? Accent2 : Muted, Math.Max(1f, 1.5f * f)))
+            g.DrawRectangle(pen, box.X + 0.5f * f, box.Y + 0.5f * f, box.Width - 1.5f * f, box.Height - 1.5f * f);
+        if (cb.Checked)
+        {
+            using var tick = new Pen(Color.White, Math.Max(1.5f, 2f * f));
+            g.DrawLines(tick, new[] {
+                new PointF(box.X + size * 0.22f, box.Y + size * 0.52f),
+                new PointF(box.X + size * 0.42f, box.Y + size * 0.72f),
+                new PointF(box.X + size * 0.78f, box.Y + size * 0.30f) });
+        }
+    }
+
     // ---- "unsaved changes" tracking ----
     // Recursively subscribe to every input control so any edit re-evaluates the dirty state.
     void WireDirtyTracking(Control parent)
@@ -954,6 +1034,9 @@ public class MainForm : Form
         var d = DebugKitValues();
         foreach (var (k, cb) in _loopOptChecks) d[k] = cb.Checked ? "1" : "0";
         d["gentle_shrine_break"] = _gentleShrineCheck.Checked ? "1" : "0";
+        d["stages_per_act"] = ((int)_stagesNum.Value).ToString();
+        d["all_elite_enemies"] = _allEliteCheck.Checked ? "1" : "0";
+        d["bosses_per_act"] = ((int)_bossesNum.Value).ToString();
         d["keep_enchants_at_campfire"] = _mageKeepEnchCheck.Checked ? "1" : "0";
         d["fix_thor_hammer"] = _fixThorCheck.Checked ? "1" : "0";
         d["wisp_damage"] = ((int)_wispDamageNum.Value).ToString();
