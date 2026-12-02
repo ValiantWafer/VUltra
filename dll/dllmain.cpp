@@ -871,6 +871,9 @@ static volatile int g_spawnSpreadStartsAt   = 3;  // loop number the SPREAD incr
 static volatile int g_spawnSpreadMaxPct     = 0;  // cap on the escalated SPREAD increase (0 = no cap)
 static volatile bool g_cursedBomb           = false;  // [player] god_cursed_bomb: spawn each player with a cursed bomb
 static volatile bool g_fixThorHammer        = true;   // [player] fix_thor_hammer: club tree + lightning on every hit, reaching the target
+static volatile int  g_stagesPerAct         = 3;      // [difficulty] stages_per_act: floors in each act (1-10, stock 3)
+static volatile bool g_allElite             = false;  // [difficulty] all_elite_enemies: every enemy is its champion version
+static volatile int  g_bossesPerAct         = 1;      // [difficulty] bosses_per_act: bosses in each act's boss fight (1-10)
 // g_randWeaponMatch declared up with the mage weapon flags (used by det_mageWand)
 static volatile long g_loopCount = 0;    // loops completed THIS run (0 on a fresh run); loop number = g_loopCount + 1
 static volatile int  g_fairyStack = 0;        // stack campfire fairy blessings: +5 max HP per FAIRY, not per biome
@@ -900,7 +903,7 @@ static bool ini_mtime(FILETIME* out) {
 //   Keys are unique across sections (the manager relies on that too), so overrides key on name only.
 static volatile DWORD g_lastServerStep = 0;   // updated every Server::step; recent => this instance is the MP host
 static void* volatile g_lastServer = nullptr;  // the Server that ran that step (its GameEngine is the authoritative one)
-static const char* const VULTRA_VERSION = "1.5.6";   // bump on any change to what syncs or how
+static const char* const VULTRA_VERSION = "1.5.7";   // bump on any change to what syncs or how
 struct CfgKV { char key[40]; char val[24]; };
 static const int CFG_MAX = 128;
 static CfgKV g_cfgSnap[CFG_MAX]; static int g_cfgSnapN = 0;   // last load_config's effective values
@@ -970,6 +973,13 @@ static void load_config() {
     g_warpFloor      = (int)cfg_int("loop", "warp_floor", 0, g_iniPath);        // F11 destination
     g_loopResetShop    = cfg_int("loop", "loop_reset_shop", 1, g_iniPath) != 0;
     g_gentleShrineBreak = cfg_int("npc", "gentle_shrine_break", 0, g_iniPath) != 0;
+    {
+        int sp = (int)cfg_int("difficulty", "stages_per_act", 3, g_iniPath);
+        g_stagesPerAct = sp < 1 ? 1 : sp > 10 ? 10 : sp;
+        g_allElite = cfg_int("difficulty", "all_elite_enemies", 0, g_iniPath) != 0;
+        int bp = (int)cfg_int("difficulty", "bosses_per_act", 1, g_iniPath);
+        g_bossesPerAct = bp < 1 ? 1 : bp > 10 ? 10 : bp;
+    }
     g_keepEnchants = cfg_int("mage", "keep_enchants_at_campfire", 1, g_iniPath) != 0;
     g_loopResetShopSize = cfg_int("loop", "loop_reset_shop_size", 1, g_iniPath) != 0;
     g_loopResetShrines = cfg_int("loop", "loop_reset_shrines", 1, g_iniPath) != 0;
@@ -3007,6 +3017,66 @@ static bool shadow_ent_is(const void* ptr) {
     }
     return false;
 }
+// All elite enemies ([difficulty] all_elite_enemies). Random enemies are never champions in stock: only
+// monsters placed by hand-made rooms are (Monster::load calls the virtual setChampion(1) before the monster
+// is added, and setChampion stores the level at Monster+0x33c and swaps in the champion look and stats).
+// So a regular enemy (types 9-48, bosses are 49+) entering a level without it gets setChampion(1) here,
+// before the add, the same order the rooms use. Only on the game that owns it (+0xa2 clear): co-op copies
+// get the champion level from the host's entity state. The vtable slot (+0x98) must be one of the game's
+// setChampion functions, so nothing that isn't a Monster is called. Monster::setChampion (the base, for
+// enemies with no champion version) does nothing.
+static const uintptr_t kSetChampionRvas[] = {
+    0x0001e540, 0x00062960, 0x0006c350, 0x0006fb30, 0x000ab630, 0x000b08d0, 0x000e5ef0, 0x000e96e0,
+    0x000ff3c0, 0x00190830, 0x00199bd0, 0x001dab80, 0x001df600, 0x001e14a0, 0x001ef580, 0x001f2a00,
+    0x0029ee80, 0x002ac280, 0x002c3200, 0x00392e30, 0x003b1740, 0x003b6c90, 0x0040cdb0, 0x0040f720 };
+// Elites made here drop loot like a normal enemy: Monster::spawnLoot (0x2b3a80, thiscall, ret 4) gives a
+// champion (+0x33c != 0) a loot bag (item 230) and 3 more gold, which on every enemy was far too much. So the
+// monsters made elite here are remembered (an open-addressed set of pointers), and spawnLoot runs for them
+// with +0x33c at 0. Every entity entering a level is first taken out of the set, so an address reused by a
+// new monster (a hand-made room's real elite included) never inherits the mark.
+static const int MOD_ELITE_CAP = 4096;   // power of two
+static const void* g_modElites[MOD_ELITE_CAP];
+static int mod_elite_slot(const void* e) { return (int)((reinterpret_cast<uintptr_t>(e) >> 4) * 2654435761u) & (MOD_ELITE_CAP - 1); }
+static bool mod_elite_has(const void* e) {
+    for (int i = mod_elite_slot(e), n = 0; n < 64; i = (i + 1) & (MOD_ELITE_CAP - 1), ++n) {
+        if (g_modElites[i] == e) return true;
+        if (!g_modElites[i]) return false;
+    }
+    return false;
+}
+static void mod_elite_set(const void* e, bool on) {
+    int freeAt = -1;
+    for (int i = mod_elite_slot(e), n = 0; n < 64; i = (i + 1) & (MOD_ELITE_CAP - 1), ++n) {
+        if (g_modElites[i] == e) { if (!on) g_modElites[i] = reinterpret_cast<const void*>(1); return; }   // tombstone
+        if (g_modElites[i] == reinterpret_cast<const void*>(1) && freeAt < 0) freeAt = i;
+        if (!g_modElites[i]) { if (freeAt < 0) freeAt = i; break; }
+    }
+    if (on && freeAt >= 0) g_modElites[freeAt] = e;
+}
+static void make_elite(uint8_t* e) {
+    if (!e) return;
+    mod_elite_set(e, false);
+    if (!g_allElite || e[0xa2]) return;
+    const int type = e[0x50];
+    if (type < 9 || type > 48 || *reinterpret_cast<int*>(e + 0x33c) != 0) return;
+    const uintptr_t fn = (*reinterpret_cast<uintptr_t* const*>(e))[0x98 / 4];
+    bool known = false;
+    for (uintptr_t r : kSetChampionRvas) if (fn == g_base + r) { known = true; break; }
+    if (!known) return;
+    reinterpret_cast<bool (__fastcall*)(void*, void*, int)>(fn)(e, nullptr, 1);
+    if (*reinterpret_cast<int*>(e + 0x33c) != 0) mod_elite_set(e, true);
+}
+typedef void (__fastcall *spawnLoot_t)(void* self, void* edx, int arg);
+static spawnLoot_t g_spawnLootTramp = nullptr;
+static void __fastcall det_spawnLoot(uint8_t* self, void* edx, int arg) {
+    if (!self || !mod_elite_has(self)) { g_spawnLootTramp(self, edx, arg); return; }
+    int& champ = *reinterpret_cast<int*>(self + 0x33c);
+    const int was = champ;
+    champ = 0;
+    g_spawnLootTramp(self, edx, arg);
+    champ = was;
+    mod_elite_set(self, false);
+}
 // hook body: __fastcall(level=ecx, edx ignored, spRef=stack) -> ret 4, matching addEntity's thiscall.
 static void __fastcall do_addEntity(void* level, void* /*edx*/, void* spRef) {
     void* entity = spRef ? *reinterpret_cast<void**>(spRef) : nullptr;
@@ -3043,6 +3113,7 @@ static void __fastcall do_addEntity(void* level, void* /*edx*/, void* spRef) {
             }
         }
     }
+    if (entity) make_elite(static_cast<uint8_t*>(entity));    // all_elite_enemies
     g_addEntityTramp(level, spRef);                            // original add (unchanged)
 }
 __declspec(naked) static void det_addEntity() {
@@ -3065,6 +3136,7 @@ static void flush_enemy_dups(void* ge) {
         ((spawn_copy_t)spawn_copy_thunk)(&sp2, r.type, &g_emptySpawnVec);  // default-construct the copy
         if (sp2[0]) {
             g_setTetheredPos(sp2[0], &pos);                   // move it to the original's spot
+            make_elite(static_cast<uint8_t*>(sp2[0]));         // all_elite_enemies (this add skips the hook)
             g_addEntityTramp(curLevel, &sp2);                 // add the copy (level increfs)
         }
         release_shared_block(sp2[1]);                         // drop our temp ref
@@ -4322,7 +4394,8 @@ static const uint32_t BOMBER_SPARES_NET_BIT = 0x4;
 // enemies burning). The source must also still be a SpellEntity.
 static const DWORD BOMB_BLAST_LIFE_MS = 2000;
 static const uintptr_t RVA_SPELLENTITY_VTABLE = 0x0071ef58;   // SpellEntity::`vftable'
-static struct BombBlast { const void* spell; const void* thrower; bool spares, fromNet; DWORD at; } g_bombBlasts[16];
+// cx/cy: where the bomb went off (the centre of the bomb, or of the blast for a net copy), for its push.
+static struct BombBlast { const void* spell; const void* thrower; bool spares, fromNet; DWORD at; float cx, cy; } g_bombBlasts[16];
 static int g_bombBlastNext = 0;
 static BombBlast* bomb_blast_entry(const void* spell) {
     if (!spell || *static_cast<const uintptr_t*>(spell) != g_base + RVA_SPELLENTITY_VTABLE) return nullptr;
@@ -4330,16 +4403,37 @@ static BombBlast* bomb_blast_entry(const void* spell) {
     for (auto& b : g_bombBlasts) if (b.spell && b.spell == spell && now - b.at <= BOMB_BLAST_LIFE_MS) return &b;
     return nullptr;
 }
-static void bomb_blast_record(const void* spell, const void* thrower, bool spares, bool fromNet) {
+static float ent_cx(const void* e) { const uint8_t* p = static_cast<const uint8_t*>(e); return *reinterpret_cast<const float*>(p + 0xac) + *reinterpret_cast<const float*>(p + 0xc0) * 0.5f; }
+static float ent_cy(const void* e) { const uint8_t* p = static_cast<const uint8_t*>(e); return *reinterpret_cast<const float*>(p + 0xb0) + *reinterpret_cast<const float*>(p + 0xc4) * 0.5f; }
+static void bomb_blast_record(const void* spell, const void* thrower, bool spares, bool fromNet, float cx, float cy) {
     BombBlast* b = bomb_blast_entry(spell);
     if (!b) { b = &g_bombBlasts[g_bombBlastNext]; g_bombBlastNext = (g_bombBlastNext + 1) % 16; }
-    *b = { spell, thrower, spares, fromNet, GetTickCount() };
+    *b = { spell, thrower, spares, fromNet, GetTickCount(), cx, cy };
+}
+// A bomb going off makes two spells (Projectile::kill, bomb case at 0x32eb28): the explosion (SPELL_EXPLOSION,
+// the damage) and, at the bomb's centre, a SPELL_PUSH (faction 2, its caster the thrower) that shoves every
+// unit within about 70 px (doCollision case 0: radius sqrt(2 * 50^2), strength (1 - d/r)^3). The push is what
+// threw players into walls, and it reaches far past the blast. It is a Bomber 3+ bomb's push when a spared
+// blast went off at the same spot in the last second (by the same thrower, where both are known).
+static const DWORD BOMB_PUSH_LIFE_MS = 1000;
+static const float BOMB_PUSH_MATCH_PX = 24.0f;
+static bool bomb_push_spares(const uint8_t* spell) {
+    if (*reinterpret_cast<const int*>(spell + 0x224) != 0) return false;            // SPELL_PUSH
+    const float x = ent_cx(spell), y = ent_cy(spell);
+    const void* caster = *reinterpret_cast<void* const*>(spell + 0x218);             // SpellEntity::caster
+    const DWORD now = GetTickCount();
+    for (const auto& b : g_bombBlasts) {
+        if (!b.spell || !b.spares || now - b.at > BOMB_PUSH_LIFE_MS) continue;
+        if (caster && b.thrower && caster != b.thrower) continue;
+        if (fabsf(b.cx - x) <= BOMB_PUSH_MATCH_PX && fabsf(b.cy - y) <= BOMB_PUSH_MATCH_PX) return true;
+    }
+    return false;
 }
 static const int INCENDIARY_BURN_FRAMES = 60;   // 3 ignitions' worth of the game's burn
 static void bomber_on_explosion(const uint8_t* proj, uint8_t* spell) {
     const void* thrower = *reinterpret_cast<void* const*>(proj + 0x2a4);   // Projectile::instigator
     const bool incendiary = bomber_level_of(thrower) >= 3;
-    bomb_blast_record(spell, thrower, incendiary, false);
+    bomb_blast_record(spell, thrower, incendiary, false, ent_cx(proj), ent_cy(proj));
     if (!incendiary) return;
     // Level 3: 30% wider blast (the explosion's box, Entity w/h at +0xc0/+0xc4, grown around its centre)
     // and fire: everything the blast hurts is set burning in det_unitHurt (explosions don't feed the spell's
@@ -4377,7 +4471,7 @@ static void __fastcall det_spellSetState(void* self, void* edx, void* st) {
     if (mark) {
         const void* caster = *reinterpret_cast<void* const*>(s + 0x218);   // SpellEntity::caster
         if (!b || !b->spares) logmsg("[bomber] net blast %p from %p: spares players", s, caster);
-        bomb_blast_record(s, caster, true, true);
+        bomb_blast_record(s, caster, true, true, ent_cx(s), ent_cy(s));
     } else if (b && b->fromNet) {
         b->spell = nullptr;                                                // a reused address
     }
@@ -5312,12 +5406,22 @@ static void* g_spellCollTramp = nullptr;
 static void* g_healCircleTramp = nullptr;
 // Bomber level 3: a blast from your bomb skips players (you and allies) altogether. The explosion case of
 // doCollision pushes the target away before it hurts it, so the knockback (and the damage of hitting a
-// wall from it) is only avoided by skipping the collision. `other` is doCollision's const shared_ptr<Entity>&.
+// wall from it) is only avoided by skipping the collision. The bomb's separate SPELL_PUSH (bomb_push_spares)
+// skips players the same way. `other` is doCollision's const shared_ptr<Entity>&.
 static bool thor_bolt_skips(const uint8_t* spell, void* const* other);   // (Fix Thor's Hammer, below)
 static int __cdecl bomber_blast_skips(const uint8_t* spell, void* const* other) {
     if (!other || !*other) return 0;
     if (thor_bolt_skips(spell, other)) return 1;        // Thor's Hammer bolts spare you and your side
-    if (!bomb_blast_spares(spell) || !is_player_any(*other)) return 0;
+    if (!is_player_any(*other)) return 0;
+    if (bomb_push_spares(spell)) {                       // the bomb's push: no knockback
+        static const void* lastPush = nullptr; static const void* lastPushed = nullptr;
+        if (lastPush != spell || lastPushed != *other) {
+            lastPush = spell; lastPushed = *other;
+            logmsg("[bomber] no friendly fire: bomb push %p passes player %p (no knockback)", spell, *other);
+        }
+        return 1;
+    }
+    if (!bomb_blast_spares(spell)) return 0;
     const void* thrower = bomb_blast_thrower(spell);
     static const void* lastSpell = nullptr; static const void* lastPlayer = nullptr;
     if (lastSpell != spell || lastPlayer != *other) {
@@ -7078,8 +7182,11 @@ struct ThorBolt { const void* spell; ULONGLONG until; };
 static ThorBolt g_thorBolts[16];
 static void thor_bolt_track(const void* spell) {
     const ULONGLONG now = GetTickCount64();
-    ThorBolt* slot = &g_thorBolts[0];
-    for (auto& b : g_thorBolts) if (!b.spell || b.until < now) { slot = &b; break; }
+    ThorBolt* slot = &g_thorBolts[0];   // a free or expired slot, else the oldest (not a live bolt at random)
+    for (auto& b : g_thorBolts) {
+        if (!b.spell || b.until < now) { slot = &b; break; }
+        if (b.until < slot->until) slot = &b;
+    }
     slot->spell = spell; slot->until = now + 3000;
 }
 static bool thor_bolt_is_ours(const void* spell) {
@@ -7087,9 +7194,13 @@ static bool thor_bolt_is_ours(const void* spell) {
     for (auto& b : g_thorBolts) if (b.spell == spell && b.until >= now) return true;
     return false;
 }
+// A bolt is ours when we made it in this game, or when its caster (+0x218) is a player: in co-op the bolt
+// other games get is a network copy at another address (its caster resolved to that game's copy of the
+// swinger), and that copy used to hit the swinger and allies there. A player-cast lightning sparing the
+// player's side is what our own bolt does anyway.
 static bool thor_bolt_skips(const uint8_t* spell, void* const* other) {   // called from det_spellCollision
     if (!spell || !other || !*other || *reinterpret_cast<const int*>(spell + 0x224) != 16) return false;   // SPELL_LIGHTNING
-    if (!thor_bolt_is_ours(spell)) return false;
+    if (!thor_bolt_is_ours(spell) && !is_player_any(*reinterpret_cast<void* const*>(spell + 0x218))) return false;
     const uint8_t* o = static_cast<const uint8_t*>(*other);
     if (!o[0x161] || !(is_player_any(o) || *reinterpret_cast<const int*>(o + 0x158) == 0)) return false;   // a unit on our side
     static const void* lastSpell = nullptr; static const void* lastUnit = nullptr;
@@ -7282,6 +7393,70 @@ static void install_axe_tree() {
     logmsg("[axe] updateSprite: tilt rotation %s", rot ? "patched" : "FAILED");
 }
 
+// ---- Stages per act and bosses per act ([difficulty]) ---------------------------------------------
+// GameEngine::loadNextLevel makes a dungeon floor with LevelGenerator::generateFloor(seed, floorIndex)
+// (pushed at 0x1c3bd0) and then adds 1 to floorIndex. generateFloor takes act = floor / 3, and the stage in
+// the act (floor % 3) decides the floor: stage 1 (floors 1, 4, 7, 10) has the locked door to the branch,
+// stage 2 (2, 5, 8, 11) the boss. Floor 12 is the final fight. Rather than change the generator, the floor
+// asked for is swapped just before that push, so the game's counter (and everything that reads it: the
+// campfires, floor names, scaling) always holds a stock floor number. With S stages an act is S - 2 stage 0
+// floors, then the locked door floor, then the boss floor. S = 2 starts at the locked door floor, S = 1 is
+// only the boss floor. The locked door's branch level and the final fight are left alone.
+static int g_stageAct = -1;          // the act the extra stage 0 floors were counted for
+static int g_stageRepeatsLeft = 0;   // stage 0 floors still to make in that act after the current one
+static void __cdecl stage_remap(uint8_t* ge) {
+    int& f = *reinterpret_cast<int*>(ge + OFF_FLOORINDEX);
+    const int S = g_stagesPerAct;
+    if (S == 3 || f < 0 || f >= 12) return;
+    const int act = f / 3, stage = f % 3;
+    int want = f;
+    if (stage == 0) {
+        g_stageAct = act;
+        g_stageRepeatsLeft = S > 3 ? S - 3 : 0;
+        want = S >= 3 ? act * 3 : S == 2 ? act * 3 + 1 : act * 3 + 2;
+    } else if (stage == 1) {
+        if (g_stageAct == act && g_stageRepeatsLeft > 0) { --g_stageRepeatsLeft; want = act * 3; }
+        else if (S == 1) want = act * 3 + 2;
+    }
+    if (want != f) {
+        logmsg("[stages] act %d: floor %d -> %d (%d stages, %d more stage 0 floors)", act, f, want, S, g_stageRepeatsLeft);
+        f = want;
+    }
+}
+static void* g_genFloorTramp = nullptr;
+__declspec(naked) static void det_genFloor() {   // at `push dword ptr [edi+0x3c0]`, edi = GameEngine
+    __asm {
+        pushad
+        push edi
+        call stage_remap
+        add  esp, 4
+        popad
+        jmp  dword ptr [g_genFloorTramp]
+    }
+}
+// Bosses per act: LevelGenerator::addRandomEnemies calls addBoss(level, roomX, roomY) (thiscall, ret 0xc)
+// once, for the boss room (0x28d99c). It is called that many times. Each call picks a boss for the act,
+// skipping ones already spawned (LevelGenerator+0x34) like stock, and adds it to the level. The level keeps
+// its live bosses in a set (Level+0x1038), so several at once is something the game handles.
+static uintptr_t g_addBossVA = 0;
+static void __fastcall det_addBoss(void* gen, void*, void* level, int rx, int ry) {
+    typedef void (__fastcall *addBoss_t)(void*, void*, void*, int, int);
+    const int n = g_bossesPerAct;
+    for (int i = 0; i < n; i++) reinterpret_cast<addBoss_t>(g_addBossVA)(gen, nullptr, level, rx, ry);
+    if (n > 1) logmsg("[stages] boss room %d,%d: %d bosses", rx, ry, n);
+}
+static void install_difficulty() {
+    const uint8_t push6[6] = {0xFF, 0xB7, 0xC0, 0x03, 0x00, 0x00};   // push dword ptr [edi+0x3c0]
+    g_genFloorTramp = install_detour(0x001c3bd0, (void*)&det_genFloor, 6, push6, 6);
+    const uint8_t lootPro[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
+    g_spawnLootTramp = reinterpret_cast<spawnLoot_t>(install_detour(0x002b3a80, (void*)&det_spawnLoot, 5, lootPro, 5));
+    g_addBossVA = g_base + 0x0028a770;
+    bool ab = redirect_call(0x0028d99c, g_addBossVA, (void*)&det_addBoss);
+    logmsg("[stages] floor remap %s, bosses per act %s, elite loot %s (stages %d, bosses %d, all elite %d)",
+           g_genFloorTramp ? "installed" : "FAILED", ab ? "installed" : "FAILED", g_spawnLootTramp ? "installed" : "FAILED",
+           g_stagesPerAct, g_bossesPerAct, (int)g_allElite);
+}
+
 // ---- Woodsman class (Player::PlayerClass 7) -------------------------------------------------------
 // A real seventh class, picked in the character select right after the Houndmaster. It borrows the
 // Houndmaster's look everywhere as a stand-in (picker title + icon frames, body sprites from
@@ -7308,27 +7483,45 @@ static const uintptr_t RVA_VEC_ENUM_EMPLACE = 0x00045fd0;     // vector<enum>::_
 // before Random if the Houndmaster is locked), keeping whatever class was selected selected.
 typedef void (__fastcall *menuReset_t)(void* self, void* edx, int a, int b, int c);
 static menuReset_t g_menuResetTramp = nullptr;
+// The class to keep is read from the list as it was BEFORE the stock reset: the stock one wraps the
+// selection counter against its own list, which has no Woodsman, so reading after it turned a selected
+// Woodsman (or any class past it) into the next one (Random) on every return to the lobby.
+static const uintptr_t RVA_MENU_UPD_BACKGROUNDS = 0x0031ce80;   // PlayerMenu::updateClassBackgrounds (thiscall)
+static const uintptr_t RVA_MENU_UPD_PALETTES    = 0x0031d030;   // PlayerMenu::updateClassPalettes (thiscall)
 static void __fastcall det_menuReset(uint8_t* self, void*, int a, int b, int c) {
-    g_menuResetTramp(self, nullptr, a, b, c);
     int** vec = reinterpret_cast<int**>(self + OFF_MENU_CLASSES);   // begin, end, cap
+    unsigned& sel = *reinterpret_cast<unsigned*>(self + OFF_MENU_CLASS_SEL);
+    int prevClass = -1;
+    if (vec[0] && vec[1] > vec[0]) prevClass = vec[0][sel % (unsigned)(vec[1] - vec[0])];
+    g_menuResetTramp(self, nullptr, a, b, c);
     int* b0 = vec[0]; int* e0 = vec[1];
     if (!b0 || e0 <= b0) return;
     int n = (int)(e0 - b0);
-    for (int i = 0; i < n; i++) if (b0[i] == CLASS_WOODSMAN) return;   // already there
-    int pos = n;
-    for (int i = 0; i < n; i++) if (b0[i] == CLASS_BEASTMASTER) { pos = i + 1; break; }
-    if (pos == n) for (int i = 0; i < n; i++) if (b0[i] == 6) { pos = i; break; }   // before Random
-    unsigned& sel = *reinterpret_cast<unsigned*>(self + OFF_MENU_CLASS_SEL);
-    int selClass = b0[sel % (unsigned)n];
-    if (vec[1] != vec[2]) {
-        memmove(b0 + pos + 1, b0 + pos, (n - pos) * sizeof(int));
-        b0[pos] = CLASS_WOODSMAN;
-        vec[1] = e0 + 1;
-    } else {
-        int val = CLASS_WOODSMAN;
-        reinterpret_cast<vecEmplace_t>(g_base + RVA_VEC_ENUM_EMPLACE)(vec, nullptr, b0 + pos, &val);
+    const int stockClass = b0[sel % (unsigned)n];   // what the stock reset just set the menu up for
+    bool have = false;
+    for (int i = 0; i < n; i++) if (b0[i] == CLASS_WOODSMAN) have = true;
+    if (!have) {
+        int pos = n;
+        for (int i = 0; i < n; i++) if (b0[i] == CLASS_BEASTMASTER) { pos = i + 1; break; }
+        if (pos == n) for (int i = 0; i < n; i++) if (b0[i] == 6) { pos = i; break; }   // before Random
+        if (vec[1] != vec[2]) {
+            memmove(b0 + pos + 1, b0 + pos, (n - pos) * sizeof(int));
+            b0[pos] = CLASS_WOODSMAN;
+            vec[1] = e0 + 1;
+        } else {
+            int val = CLASS_WOODSMAN;
+            reinterpret_cast<vecEmplace_t>(g_base + RVA_VEC_ENUM_EMPLACE)(vec, nullptr, b0 + pos, &val);
+        }
+        ++n;
     }
-    for (int i = 0; i <= n; i++) if (vec[0][i] == selClass) { sel = (unsigned)i; break; }
+    int want = stockClass;
+    for (int i = 0; i < n; i++) if (vec[0][i] == prevClass) { want = prevClass; break; }
+    for (int i = 0; i < n; i++) if (vec[0][i] == want) { sel = (unsigned)i; break; }
+    if (want != stockClass) {   // the stock reset set up the wrong class's backgrounds and palettes: redo, as left/right do
+        reinterpret_cast<void (__fastcall*)(void*, void*)>(g_base + RVA_MENU_UPD_BACKGROUNDS)(self, nullptr);
+        reinterpret_cast<void (__fastcall*)(void*, void*)>(g_base + RVA_MENU_UPD_PALETTES)(self, nullptr);
+        logmsg("[woodsman] menu reset: kept class %d (stock picked %d)", want, stockClass);
+    }
 }
 // Picker icon + title. The game's sheets have one frame per stock class, so for the Woodsman the sprite is
 // pointed at the mod's own texture (frame 0), and back at the game's sheet for any other class. If the
@@ -7973,6 +8166,7 @@ static bool install_hook() {
     // Axe skill tree (AffinityType 26) and the axe-only versions of the club/dagger perks.
     install_axe_tree();
     install_thor_hammer_club(); // Thor's Hammer gets the club flag (Club tree applies)
+    install_difficulty(); // stages per act, bosses per act (all elite rides on the addEntity hook)
     install_woodsman();   // the Woodsman class (class 7): picker entry, Houndmaster look, axe + Axe tree
     install_small_bomb(); // the Woodsman's small bomb (a flagged regular bomb)
     install_gentle_shrine_break();

@@ -181,7 +181,7 @@ public class ModInstaller(string gameDir)
     public bool ReadMageWandZero() => ReadBool("mage", "wand_zero_charges");
 
     /// <summary>Reads a single integer key from a named ini section. Returns def if missing/invalid.</summary>
-    int ReadInt(string section, string key, int def)
+    public int ReadInt(string section, string key, int def)
     {
         def = IniDocs.IntValue(key, def);   // shipped default comes from the bundled template
         if (!File.Exists(Ini)) return def;
@@ -219,7 +219,7 @@ public class ModInstaller(string gameDir)
     }
 
     /// <summary>Reads a single boolean key from a named ini section. Default off.</summary>
-    bool ReadBool(string section, string key)
+    public bool ReadBool(string section, string key)
     {
         bool def = IniDocs.BoolValue(key);   // shipped default comes from the bundled template
         if (!File.Exists(Ini)) return def;
