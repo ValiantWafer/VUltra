@@ -368,6 +368,8 @@ static volatile int g_woodsmanBomberLevel = 0;   // [player] woodsman_bomber_lev
 static volatile int g_woodsmanBrutalistLevel = 0; // [player] woodsman_brutalist_level: Brutalist tree start level (0-4, testing)
 static volatile int g_woodsmanScavengerLevel = 0; // [player] woodsman_scavenger_level: Scavenger tree start level (0-3, testing)
 static volatile int g_startSkillPoints = 0;      // [player] start_skill_points: every new character starts with this many skill points (testing)
+static volatile bool g_sayRollLobby = false;    // [player] say_random_roll: say your Random roll in chat in the lobby (testing)
+static volatile bool g_sayRollStart = false;    // [player] say_random_roll_start: say it again when the run starts (testing)
 static volatile bool g_startRegens = false;      // [player] start_regens: 999 Potions of Regeneration at creation (testing)
 static volatile bool g_startAllBooks = false;    // [player] start_all_spellbooks: one spellbook of each spell (testing)
 static volatile uint32_t g_startWeaponCats = 0;  // [player] start_weapons_*: one of each weapon in those categories (bit per WEAPON_KIT entry, testing)
@@ -903,7 +905,7 @@ static bool ini_mtime(FILETIME* out) {
 //   Keys are unique across sections (the manager relies on that too), so overrides key on name only.
 static volatile DWORD g_lastServerStep = 0;   // updated every Server::step; recent => this instance is the MP host
 static void* volatile g_lastServer = nullptr;  // the Server that ran that step (its GameEngine is the authoritative one)
-static const char* const VULTRA_VERSION = "1.5.7";   // bump on any change to what syncs or how
+static const char* const VULTRA_VERSION = "1.5.8";   // bump on any change to what syncs or how
 struct CfgKV { char key[40]; char val[24]; };
 static const int CFG_MAX = 128;
 static CfgKV g_cfgSnap[CFG_MAX]; static int g_cfgSnapN = 0;   // last load_config's effective values
@@ -1035,6 +1037,8 @@ static void load_config() {
     if (g_startSkillPoints < 0) g_startSkillPoints = 0;
     if (g_startSkillPoints > 99) g_startSkillPoints = 99;
     g_startRegens     = cfg_int("player", "start_regens", 0, g_iniPath) != 0;
+    g_sayRollLobby    = cfg_int("player", "say_random_roll", 0, g_iniPath) != 0;
+    g_sayRollStart    = cfg_int("player", "say_random_roll_start", 0, g_iniPath) != 0;
     g_startAllBooks   = cfg_int("player", "start_all_spellbooks", 0, g_iniPath) != 0;
     {
         uint32_t cats = 0;
@@ -2189,12 +2193,16 @@ static void apply_random_tree_count() {
 typedef void (__fastcall *randomizeAff_t)(void* self, void* edx);
 static void reroll_with_woodsman_trees(void* menu);   // Woodsman trees in the Random pool (below)
 static randomizeAff_t g_randomizeAffTramp = nullptr;
+static void roll_rolled(uint8_t* menu);   // debug: say the roll in chat (below)
 static void __fastcall det_randomizeAffinities(void* self, void* edx) {
     g_randomizeAffTramp(self, edx);
     reroll_with_woodsman_trees(self);
-    if (g_randomTreeCount != 0 || !self) return;
-    int** vec = reinterpret_cast<int**>(reinterpret_cast<uint8_t*>(self) + OFF_MENU_ROLLED_AFFS);
-    if (vec[0] && vec[1] == vec[0] + 1) vec[0][0] = AFFINITY_NO_TREES;
+    if (!self) return;
+    if (g_randomTreeCount == 0) {
+        int** vec = reinterpret_cast<int**>(reinterpret_cast<uint8_t*>(self) + OFF_MENU_ROLLED_AFFS);
+        if (vec[0] && vec[1] == vec[0] + 1) vec[0][0] = AFFINITY_NO_TREES;
+    }
+    roll_rolled(static_cast<uint8_t*>(self));
 }
 
 // ---- New Game Plus / "The Cycle" looping --------------------------------
@@ -2630,6 +2638,109 @@ __declspec(naked) static void det_hurt() {
     }
 }
 
+// ---- Debug: say your Random roll in chat ([player] say_random_roll / say_random_roll_start) -------
+// PlayerMenu::randomizeAffinities rolls a Random character's trees when the menu toggles with class 6
+// (Random). det_randomizeAffinities calls roll_rolled, which says the trees and the menu's background in
+// chat (say_random_roll) and remembers the menu. When the run starts (floorIndex 0 -> 1 on the client
+// GameEngine) every remembered menu still on Random says it again (say_random_roll_start). Menus come and
+// go (shared_ptr), so ~PlayerMenu drops them from the list. Chat goes out only online: like
+// Client::handleInput, it needs Client+0x875 set and Client+0x1f3c == 6. Offline it is only logged.
+static const uintptr_t RVA_PLAYERMENU_DTOR      = 0x0030e1b0;   // PlayerMenu::~PlayerMenu (thiscall)
+static const uintptr_t RVA_PLAYERMENU_GET_CLASS = 0x0031e430;   // PlayerMenu::getPlayerClass (thiscall, 6 = Random)
+static const uintptr_t RVA_CLIENT_SEND_CHAT     = 0x0015c440;   // Client::sendChatMessage(std::string) (thiscall, ret 0x18)
+static const size_t    OFF_MENU_BG_LIST         = 0x338c;       // PlayerMenu: vector<pair<BackgroundType,bool>>
+static const size_t    OFF_MENU_BG_INDEX        = 0x33a8;       // PlayerMenu: selected index in that list
+static const char* affinity_name(int t) {
+    static const char* const k[30] = { "Acrobatics", "Alchemy", "Archery", "Spellcaster", "Demonic", "Enchant",
+        "Fire", "Fortune", "Ice", "Psychic", "Wisdom", "Shadow", "Dagger", "Sword", "Wand", "Holy", "Defense",
+        nullptr, "Fist Weapon", "Berserk", "Animal", "Rod", "Pet Bond", "Pet Offense", "Pet Utility", "Club",
+        "Axe", "Bomber", "Brutalist", "Scavenger" };
+    return (t >= 0 && t < 30) ? k[t] : nullptr;
+}
+static const char* background_name(int t) {
+    static const char* const k[32] = { "No Background", "Strong", "Experienced", "Bookworm", "Survivor",
+        "Illiterate", "Raised by Merchant", "Wanted", "Farsighted", "Ascetic", "Snake Eater", "Nimble",
+        "Wisp Curse", "Demolitionist", "Death's Acolyte", "Heirloom", "Crossbow", "Armored",
+        "Will of the Elements", "Flail Wielder", "Potion Addict", "Stoic", "Tinkerer", "Boomerang",
+        "Mimic Whisperer", "Bloody Adherent", "Disciple of the Smith", "Disciple of the Scholar",
+        "Cursed Adherent", "Acolyte of Light", "Acolyte of Chaos", "Faithless Heathen" };
+    return (t >= 0 && t < 32) ? k[t] : "?";
+}
+static int menu_background(const uint8_t* m) {   // as PlayerMenu::setOptions picks it (0 when locked)
+    const int idx = *reinterpret_cast<const int*>(m + OFF_MENU_BG_INDEX);
+    const uint8_t* b = *reinterpret_cast<const uint8_t* const*>(m + OFF_MENU_BG_LIST);
+    const uint8_t* e = *reinterpret_cast<const uint8_t* const*>(m + OFF_MENU_BG_LIST + 4);
+    if (idx < 0 || !b || e <= b || idx >= (int)((e - b) / 2) || !b[idx * 2 + 1]) return 0;
+    return b[idx * 2];
+}
+static void say_in_chat(const char* text) {
+    logmsg("[roll] %s", text);
+    if (!g_ge) return;
+    uint8_t* client = static_cast<uint8_t*>(g_ge) - OFF_CLIENT_GE;
+    if (!client[0x875] || *reinterpret_cast<int*>(client + 0x1f3c) != 6) { logmsg("[roll] offline: not sent to chat"); return; }
+    // sendChatMessage takes the std::string by value and frees it, so build it with the game's own assign.
+    struct { char buf[16]; uint32_t size, cap; } chatStr = {};
+    chatStr.cap = 15;
+    reinterpret_cast<void* (__fastcall*)(void*, void*, const char*, size_t)>(g_base + 0x0000b2b0)(&chatStr, nullptr, text, strlen(text));
+    uintptr_t fn = g_base + RVA_CLIENT_SEND_CHAT;
+    __asm {
+        sub  esp, 24
+        mov  edi, esp
+        lea  esi, chatStr
+        mov  ecx, 6
+        rep  movsd
+        mov  ecx, client
+        call fn                  // ret 0x18 pops the string
+    }
+}
+static void say_roll(const uint8_t* menu, const char* lead) {
+    char buf[256];
+    int w = _snprintf_s(buf, sizeof buf, _TRUNCATE, "%s", lead);
+    size_t n = w > 0 ? (size_t)w : 0;
+    int count = 0;
+    int* const* vec = reinterpret_cast<int* const*>(menu + OFF_MENU_ROLLED_AFFS);
+    for (const int* it = vec[0]; it && it < vec[1] && n < sizeof buf - 1; ++it) {
+        if (*it == AFFINITY_NO_TREES) continue;
+        const char* nm = affinity_name(*it);
+        w = _snprintf_s(buf + n, sizeof buf - n, _TRUNCATE, "%s%s", count++ ? ", " : "", nm ? nm : "?");
+        if (w < 0) break;
+        n += (size_t)w;
+    }
+    if (!count && n < sizeof buf - 1) { w = _snprintf_s(buf + n, sizeof buf - n, _TRUNCATE, "no trees"); if (w > 0) n += (size_t)w; }
+    if (n < sizeof buf - 1) _snprintf_s(buf + n, sizeof buf - n, _TRUNCATE, ". Background: %s", background_name(menu_background(menu)));
+    say_in_chat(buf);
+}
+static uint8_t* g_rollMenus[4] = {};
+static void roll_rolled(uint8_t* menu) {
+    bool have = false;
+    for (auto m : g_rollMenus) if (m == menu) have = true;
+    for (auto& m : g_rollMenus) if (!have && !m) { m = menu; have = true; }
+    if (!have) g_rollMenus[0] = menu;
+    if (g_sayRollLobby) say_roll(menu, "Rolled: ");
+}
+typedef void (__fastcall *menuDtor_t)(void* self, void* edx);
+static menuDtor_t g_menuDtorTramp = nullptr;
+static void __fastcall det_menuDtor(void* self, void* edx) {
+    for (auto& m : g_rollMenus) if (m == self) m = nullptr;
+    g_menuDtorTramp(self, edx);
+}
+static void roll_start_tick() {   // per frame: the run starts when the client GameEngine leaves floor 0 for 1
+    static int lastFloor = -1;
+    if (!g_ge || !*reinterpret_cast<void**>(static_cast<uint8_t*>(g_ge) + OFF_GE_LEVEL)) { lastFloor = -1; return; }
+    const int f = *reinterpret_cast<int*>(static_cast<uint8_t*>(g_ge) + OFF_FLOORINDEX);
+    if (lastFloor == 0 && f == 1 && g_sayRollStart) {
+        auto getClass = reinterpret_cast<int (__fastcall*)(void*, void*)>(g_base + RVA_PLAYERMENU_GET_CLASS);
+        for (auto m : g_rollMenus)
+            if (m && getClass(m, nullptr) == 6) say_roll(m, "Starting with: ");
+    }
+    lastFloor = f;
+}
+static void install_roll_chat() {
+    const uint8_t pro[6] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8};   // push ebp; mov ebp,esp; and esp,-8
+    g_menuDtorTramp = reinterpret_cast<menuDtor_t>(install_detour(RVA_PLAYERMENU_DTOR, (void*)&det_menuDtor, 6, pro, 6));
+    logmsg("[roll] PlayerMenu dtor hook %s", g_menuDtorTramp ? "installed" : "FAILED");
+}
+
 // Per-frame hook on Client::step: capture the live GameEngine and poll the test hotkey.
 typedef void (__fastcall *clientStep_t)(void* self, void* edx);
 static clientStep_t g_stepTramp = nullptr;
@@ -2648,6 +2759,7 @@ static void __cdecl step_frame(void* client) {
     flush_enemy_dups(g_ge);    // spawn any queued enemy copies into the live level (deferred, safe here)
     sunder_tick();             // Brutalist: put back enemy defense as Sunder stacks run out
     woodsman_tick();           // Brutalist: Momentum streaks and the Party afterimage
+    roll_start_tick();         // debug: say the Random roll in chat when the run starts
     // Difficulty model (self-driven; NO newGame hook — that crashed). Loop number = g_loopCount + 1:
     // NG+ turns on at loop # start_difficulty, the extra monster scaling at loop # scaling_starts_at
     // (defaults 2 / 3: loop 1 normal, loop 2 NG+, loop 3+ scaling). Two steps, ORDER MATTERS:
@@ -3986,6 +4098,7 @@ static const char* item_name(const void* item) {     // Item::name, std::string 
 // Give an item an attribute the way the Equip shrine gives its Thor's Hammer the Lightning one
 // (Shrine::stepEquip 0x784752): operator new(0xd0), ItemAttribute::ItemAttribute(type) (thiscall,
 // the value in xmm2, ret 4), then Item::addAttribute(attr) (thiscall, ret 4), which keeps the pointer.
+static const int ATTRIBUTE_BLINK     = 65;   // the Chaos shrine's Blink Dagger (Shrine::stepChaos 0x782924)
 static const int ATTRIBUTE_LIGHTNING = 66;
 static void add_item_attribute(void* item, int type) {
     void* (__cdecl *gameNew)(size_t) = reinterpret_cast<void* (__cdecl*)(size_t)>(g_base + 0x004ccfa2);
@@ -4022,6 +4135,9 @@ static void give_bag_item(void* player, int type, int count, int skill = -1) {
     if (!sp[0]) return;
     if (skill >= 0 && g_realSetSkill) reinterpret_cast<void (__fastcall*)(void*, void*, int)>(g_realSetSkill)(sp[0], nullptr, skill);
     if (type == 90) thor_hammer_dress(sp[0]);
+    // The Blink Dagger's blink is its Blink attribute, which only the Chaos shrine adds (the dagger itself has
+    // none). The Spear and Arm Cannon get no attribute anywhere in the stock game, so they need nothing.
+    if (type == 89) add_item_attribute(sp[0], ATTRIBUTE_BLINK);
     logmsg("[debug] start kit: %d x%d \"%s\"", type, count, item_name(sp[0]));
     g_addEntityTramp(level, &sp);
     if (sp[1]) InterlockedIncrement(reinterpret_cast<long*>((uint8_t*)sp[1] + 4));
@@ -4046,9 +4162,13 @@ static void give_debug_start_kit(void* player) {
         if (!(g_startWeaponCats & (1u << c))) continue;
         int n = 0;
         for (int k = 0; k < 10 && WEAPON_KIT[c].types[k]; k++, n++) give_bag_item(player, WEAPON_KIT[c].types[k], 1);
-        if (!strcmp(WEAPON_KIT[c].key, "start_weapons_bows")) give_bag_item(player, 3, 99);   // ITEMTYPE_ARROW
         logmsg("[debug] start kit: %d %s for player=%p", n, WEAPON_KIT[c].name, player);
     }
+    // Arrows for the bows, and for the special kit's Arm Cannon: Item::getWeapon makes it a plain bow
+    // ("player-draw-bow"), so it shoots arrows. Equipping it (Item::equip) lets you walk and jump while
+    // drawing (Player +0x9a8 / +0x9ac).
+    const uint32_t arrowKits = (1u << 5) | (1u << 8);   // start_weapons_bows, start_weapons_special
+    if (g_startWeaponCats & arrowKits) give_bag_item(player, 3, 99);   // ITEMTYPE_ARROW
 }
 typedef void (__cdecl *setStartItems_t)(void* spPtr, void* spCtrl);
 static setStartItems_t g_setStartItemsTramp = nullptr;
@@ -7131,8 +7251,8 @@ static bool axe_patch(const char* name, uintptr_t rva, const uint8_t* expect, in
 // px up. The bolt (SPELL_LIGHTNING) reaches down at most 12 tiles from where it starts, so in an open room
 // it stopped about 64 px above the enemy. With the fix: the stock bolt is off (its getAttribute call at
 // 0x2e7957 answers "none"), and every swing that ends having hit a unit calls the bolt on that unit right
-// then, starting at most 160 px up, so it always reaches the floor under the enemy. Same spell, damage and
-// faction as stock.
+// then, starting at most 160 px up, so it always reaches the floor under the enemy. Same spell and damage as stock,
+// but cast on the players' faction (see thor_cast_bolt).
 static const uintptr_t RVA_WEAPON_INIT_PROPS = 0x003f9b70;   // Weapon::initializeWeaponProperties (thiscall, ret 4)
 static const uintptr_t RVA_WEAPON_GET_ATTR   = 0x003f5970;   // Weapon::getAttribute(AttributeType) (thiscall, ret 4)
 static const uintptr_t RVA_STOP_SWINGING     = 0x003048b0;   // Player::onCurrWeaponStopSwinging() (thiscall)
@@ -7223,7 +7343,10 @@ static void thor_cast_bolt(uint8_t* p, const uint8_t* target) {
     while (y - 16.0f >= ty - THOR_BOLT_CLIMB && !level_point_solid(level, cx, y - 16.0f)) y -= 16.0f;
     void* src[2] = { nullptr, nullptr };
     void* res[2] = { nullptr, nullptr };
-    int spellType = 16, faction = 2;   // neutral, as stock: det_spellCollision keeps it off the player's side
+    // Faction 0 (the players' side), not stock's 2 (neutral, hurts everyone). Every game's copy takes its
+    // faction from the host's entity state (SpellEntity::setEntityState writes +0x158), and the stock lightning
+    // collision skips its own faction, so the bolt spares players even in games without the mod.
+    int spellType = 16, faction = 0;
     uintptr_t fromUnit = g_base + 0x003ead70, makeSpell = g_base + 0x003061a0;
     bolt_reach(THOR_BOLT_REACH_TILES);
     __asm {
@@ -8176,6 +8299,7 @@ static bool install_hook() {
     install_bomber_tree(); // the Woodsman's Bomber tree (AffinityType 27); after install_axe_tree
     install_woods_trees(); // Brutalist (28) and Scavenger (29)
     install_clone();       // Party: the delayed shadow copy
+    install_roll_chat();   // debug: say the Random roll in chat (forget menus as they are freed)
     // Random character skill-tree count: rewrite the hardcoded 4 in randomizeAffinities.
     apply_random_tree_count();
     // Companion hooks so random_tree_count == 0 yields truly zero trees (not the class defaults):

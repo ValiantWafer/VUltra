@@ -36,6 +36,7 @@ public class MainForm : Form
     CheckBox _mageWandZeroCheck = null!;   // mage: starting wand begins at 0 charges
     CheckBox _mageKeepEnchCheck = null!;   // mage: Enchant self-buffs survive the campfire
     CheckBox _startPointsCheck = null!, _startRegensCheck = null!, _startBooksCheck = null!;  // Debug: start kit
+    CheckBox _sayRollCheck = null!, _sayRollStartCheck = null!;   // Debug: say the Random roll in chat
     // Debug: start with one of each weapon in a category (ini key start_weapons_<category>).
     static readonly (string Cat, string Label)[] WeaponKitCats = {
         ("daggers", "Daggers"), ("swords", "Swords"), ("clubs", "Clubs && hammers"),
@@ -659,6 +660,8 @@ public class MainForm : Form
             _startPointsCheck  = Kit("Start with 20 skill points", "start_skill_points");
             _startRegensCheck  = Kit("Start with 999 regens", "start_regens");
             _startBooksCheck   = Kit("Start with 1 of each spellbook", "start_all_spellbooks");
+            _sayRollCheck      = Kit(IniDocs.Title("say_random_roll"), "say_random_roll");
+            _sayRollStartCheck = Kit(IniDocs.Title("say_random_roll_start"), "say_random_roll_start");
             var kitLbl = new Label { Text = "Start with 1 of each:", AutoSize = true, ForeColor = Warn,
                 Location = new Point(x0, ky + 4) };
             body.Controls.Add(kitLbl);
@@ -766,6 +769,8 @@ public class MainForm : Form
         _startPointsCheck.Checked = IniDocs.IntValue("start_skill_points") > 0;
         _startRegensCheck.Checked = IniDocs.BoolValue("start_regens");
         _startBooksCheck.Checked = IniDocs.BoolValue("start_all_spellbooks");
+        _sayRollCheck.Checked = IniDocs.BoolValue("say_random_roll");
+        _sayRollStartCheck.Checked = IniDocs.BoolValue("say_random_roll_start");
         foreach (var (cat, cb) in _weaponKitChecks) cb.Checked = IniDocs.BoolValue("start_weapons_" + cat);
         _warpCombo.SelectedIndex = Math.Clamp(IniDocs.IntValue("warp_floor", 0), 0, _warpCombo.Items.Count - 1);
         _layoutDebug();
@@ -872,6 +877,8 @@ public class MainForm : Form
         _startPointsCheck.Checked = _inst.ReadStartSkillPoints();
         _startRegensCheck.Checked = _inst.ReadStartRegens();
         _startBooksCheck.Checked = _inst.ReadStartAllSpellbooks();
+        _sayRollCheck.Checked = _inst.ReadBool("player", "say_random_roll");
+        _sayRollStartCheck.Checked = _inst.ReadBool("player", "say_random_roll_start");
         foreach (var (cat, cb) in _weaponKitChecks) cb.Checked = _inst.ReadStartWeapons(cat);
         _warpCombo.SelectedIndex = Math.Clamp(_inst.ReadWarpFloor(), 0, _warpCombo.Items.Count - 1);
         _layoutDebug();
@@ -1052,6 +1059,8 @@ public class MainForm : Form
             ["start_skill_points"]   = _startPointsCheck.Checked ? "20" : "0",
             ["start_regens"]         = _startRegensCheck.Checked ? "1" : "0",
             ["start_all_spellbooks"] = _startBooksCheck.Checked ? "1" : "0",
+            ["say_random_roll"]       = _sayRollCheck.Checked ? "1" : "0",
+            ["say_random_roll_start"] = _sayRollStartCheck.Checked ? "1" : "0",
         };
         foreach (var (cat, cb) in _weaponKitChecks) d["start_weapons_" + cat] = cb.Checked ? "1" : "0";
         return d;

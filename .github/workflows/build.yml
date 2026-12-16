@@ -1,0 +1,148 @@
+# Builds V Ultra on GitHub from the committed source:
+#   1. the native proxy DLL (same as "dll\build2.bat release", test harness left out)
+#   2. the self-contained manager exe with that DLL embedded (same as release.bat step 1)
+# Every run uploads the build as a downloadable artifact on the run's page.
+#
+# Pushing a tag like v1.5.8 also publishes the release, laid out like release.bat's:
+#   VUltra-v1.5.8.zip containing VUltra-v1.5.8\README.txt and VUltra-v1.5.8\VUltraManager.exe
+# README.txt comes from release\README.txt and the release notes are its
+# "WHAT'S NEW" section. The tag, the README header and the .csproj <Version> must match.
+#
+# Code signing (SignPath Foundation): on a tag push the manager exe is sent to SignPath,
+# waits there for a manual approval, and the signed exe is what goes in the release zip.
+# Signing is skipped (the release is unsigned) until these repository variables are set
+# (Settings > Secrets and variables > Actions > Variables):
+#   SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG
+# plus the repository secret SIGNPATH_API_TOKEN.
+# The SignPath artifact configuration to use is .signpath/artifact-configuration.xml.
+
+name: Build
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # needed only to create the release on a tag push
+      actions: read     # lets SignPath fetch the uploaded unsigned exe
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check version numbers match the tag
+        id: version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".Substring(1)
+          $proj = ([xml](Get-Content manager/VUltraManager.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $head = (Get-Content release/README.txt)[1].Trim()
+          $bad = $false
+          if ($proj -ne $ver) { Write-Host "::error::VUltraManager.csproj Version is '$proj', tag is v$ver"; $bad = $true }
+          if ($head -notmatch "v$([regex]::Escape($ver))$") { Write-Host "::error::README.txt header is '$head', tag is v$ver"; $bad = $true }
+          if ($bad) { exit 1 }
+          "ver=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Find the MSVC x86 build environment
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "No Visual Studio with C++ tools found" }
+          "VCVARS=$vs\VC\Auxiliary\Build\vcvars32.bat" >> $env:GITHUB_ENV
+
+      - name: Build proxy DLL (x86, release, no test harness)
+        shell: cmd
+        working-directory: dll
+        run: |
+          call "%VCVARS%" || exit /b 1
+          cl /nologo /LD /O2 /MT /EHsc /DNDEBUG /DVULTRA_NO_TEST_HARNESS dllmain.cpp /link /OUT:openal32.dll /MACHINE:X86 || exit /b 1
+          copy /y openal32.dll ..\manager\VUltra.dll || exit /b 1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Build self-contained manager exe
+        shell: pwsh
+        run: >
+          dotnet publish manager/VUltraManager.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -o out
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: VUltra-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            out/VUltraManager.exe
+            dll/openal32.dll
+
+      - name: Upload unsigned exe for signing
+        id: upload-unsigned
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-manager
+          if-no-files-found: error
+          path: out/VUltraManager.exe
+
+      - name: Sign the exe with SignPath (waits for your approval on signpath.io)
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.ver) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signed/VUltraManager.exe
+          if ($sig.Status -ne 'Valid') { throw "Signed exe signature is $($sig.Status)" }
+          Copy-Item signed/VUltraManager.exe out/VUltraManager.exe -Force
+
+      - name: Package and publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $dir = "pkg/VUltra-$tag"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item out/VUltraManager.exe $dir
+          Copy-Item release/README.txt $dir
+          Compress-Archive -Path $dir -DestinationPath "VUltra-$tag.zip" -Force
+
+          # Release notes: the README lines between the WHAT'S NEW banner and "Older release notes:"
+          $lines = Get-Content release/README.txt
+          $start = ($lines | Select-String -SimpleMatch "WHAT'S NEW").LineNumber + 1   # skip the dashed line under it
+          $end = ($lines | Select-String -SimpleMatch "Older release notes:").LineNumber - 1
+          if (-not $start -or -not $end -or $end -le $start) { throw "Could not find the WHAT'S NEW section in release/README.txt" }
+          $notes = ($lines[$start..($end - 1)] -join "`n").Trim() + "`n"
+          [IO.File]::WriteAllText("$PWD/notes.txt", $notes)
+
+          gh release create $tag "VUltra-$tag.zip" --title $tag --notes-file notes.txt

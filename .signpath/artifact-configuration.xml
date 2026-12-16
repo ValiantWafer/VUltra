@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for V Ultra. Paste this into the SignPath project's
+     artifact configuration. The build uploads VUltraManager.exe as a GitHub artifact,
+     which GitHub zips, so the root is a zip-file. "version" is passed in by the workflow
+     from the release tag (v1.5.8 -> 1.5.8). -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="VUltraManager.exe" product-name="V Ultra" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
