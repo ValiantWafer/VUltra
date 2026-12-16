@@ -47,12 +47,29 @@ verify, which both wipe `openal32.dll`.
 
 Options are documented inline in `dll/vultramod.ini`.
 
-## WARNING
+## How it loads
 
-Because Vagante is a compiled binary file, this uses DLL injection to make these changes. 
-Similar methods are used for a lot of cheat engines. 
-Do not use this while playing games that sense cheat engines and ban you, 
-such as Counter-Strike, League of Legends, Fortnite, etc.
+V Ultra is a game mod, and it only ever runs inside Vagante. The manager copies the
+proxy `openal32.dll` into Vagante's own folder, and Vagante loads it at startup the same
+way it loads the real OpenAL library. It doesn't attach to other running programs or
+change any other game. Uninstalling from the manager (or verifying the game files in
+Steam) puts the original files back.
+
+Online, every player needs the same version installed, and the host's settings apply to
+everyone, so it doesn't give anyone an edge over unmodded players.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Releases are built from this repository by GitHub Actions and signed only after a manual approval.
+
+- Committers and reviewers: [ValiantWafer](https://github.com/ValiantWafer)
+- Approvers: [ValiantWafer](https://github.com/ValiantWafer)
+
+Privacy: this program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it. (Online play
+goes through the game's own multiplayer.)
 
 ## License
 
