@@ -2640,16 +2640,23 @@ __declspec(naked) static void det_hurt() {
 
 // ---- Debug: say your Random roll in chat ([player] say_random_roll / say_random_roll_start) -------
 // PlayerMenu::randomizeAffinities rolls a Random character's trees when the menu toggles with class 6
-// (Random). det_randomizeAffinities calls roll_rolled, which says the trees and the menu's background in
-// chat (say_random_roll) and remembers the menu. When the run starts (floorIndex 0 -> 1 on the client
+// (Random). det_randomizeAffinities calls roll_rolled, which remembers the menu. The menu has no background
+// for Random (Stats::getAvailableBackgrounds returns an empty list for class 6), so the background is read
+// from the character instead: PlayerCustomizeMenu::addRandomizedPlayer builds a new Player a moment later
+// with a random class and background (Player+0x824) and hands it to the menu (PlayerMenu::setPlayer,
+// +0x20). So the lobby message (say_random_roll) waits in roll_tick until the menu holds a new player, then
+// says the trees and that player's background. When the run starts (floorIndex 0 -> 1 on the client
 // GameEngine) every remembered menu still on Random says it again (say_random_roll_start). Menus come and
-// go (shared_ptr), so ~PlayerMenu drops them from the list. Chat goes out only online: like
+// go (shared_ptr), so ~PlayerMenu drops them from the lists. Chat goes out only online: like
 // Client::handleInput, it needs Client+0x875 set and Client+0x1f3c == 6. Offline it is only logged.
 static const uintptr_t RVA_PLAYERMENU_DTOR      = 0x0030e1b0;   // PlayerMenu::~PlayerMenu (thiscall)
 static const uintptr_t RVA_PLAYERMENU_GET_CLASS = 0x0031e430;   // PlayerMenu::getPlayerClass (thiscall, 6 = Random)
 static const uintptr_t RVA_CLIENT_SEND_CHAT     = 0x0015c440;   // Client::sendChatMessage(std::string) (thiscall, ret 0x18)
 static const size_t    OFF_MENU_BG_LIST         = 0x338c;       // PlayerMenu: vector<pair<BackgroundType,bool>>
 static const size_t    OFF_MENU_BG_INDEX        = 0x33a8;       // PlayerMenu: selected index in that list
+static const size_t    OFF_MENU_PLAYER          = 0x20;         // PlayerMenu: Player* (shared_ptr, set by setPlayer)
+static const size_t    OFF_PLAYER_BACKGROUND    = 0x824;        // Player: Background, its first byte is the type
+static const int       ROLL_WAIT_FRAMES         = 300;          // give up waiting for the new player after ~5 s
 static const char* affinity_name(int t) {
     static const char* const k[30] = { "Acrobatics", "Alchemy", "Archery", "Spellcaster", "Demonic", "Enchant",
         "Fire", "Fortune", "Ice", "Psychic", "Wisdom", "Shadow", "Dagger", "Sword", "Wand", "Holy", "Defense",
@@ -2673,6 +2680,11 @@ static int menu_background(const uint8_t* m) {   // as PlayerMenu::setOptions pi
     if (idx < 0 || !b || e <= b || idx >= (int)((e - b) / 2) || !b[idx * 2 + 1]) return 0;
     return b[idx * 2];
 }
+static uint8_t* menu_player(const uint8_t* m) { return *reinterpret_cast<uint8_t* const*>(m + OFF_MENU_PLAYER); }
+static int roll_background(const uint8_t* m) {   // the character's own background, else the menu's pick
+    const uint8_t* p = menu_player(m);
+    return p ? p[OFF_PLAYER_BACKGROUND] : menu_background(m);
+}
 static void say_in_chat(const char* text) {
     logmsg("[roll] %s", text);
     if (!g_ge) return;
@@ -2693,7 +2705,7 @@ static void say_in_chat(const char* text) {
         call fn                  // ret 0x18 pops the string
     }
 }
-static void say_roll(const uint8_t* menu, const char* lead) {
+static void say_roll(const uint8_t* menu, const char* lead, int background) {
     char buf[256];
     int w = _snprintf_s(buf, sizeof buf, _TRUNCATE, "%s", lead);
     size_t n = w > 0 ? (size_t)w : 0;
@@ -2707,31 +2719,46 @@ static void say_roll(const uint8_t* menu, const char* lead) {
         n += (size_t)w;
     }
     if (!count && n < sizeof buf - 1) { w = _snprintf_s(buf + n, sizeof buf - n, _TRUNCATE, "no trees"); if (w > 0) n += (size_t)w; }
-    if (n < sizeof buf - 1) _snprintf_s(buf + n, sizeof buf - n, _TRUNCATE, ". Background: %s", background_name(menu_background(menu)));
+    if (n < sizeof buf - 1) _snprintf_s(buf + n, sizeof buf - n, _TRUNCATE, ". Background: %s", background_name(background));
     say_in_chat(buf);
 }
 static uint8_t* g_rollMenus[4] = {};
+struct RollWait { uint8_t* menu; uint8_t* oldPlayer; int frames; };
+static RollWait g_rollWaits[4] = {};   // lobby messages waiting for addRandomizedPlayer's new character
 static void roll_rolled(uint8_t* menu) {
     bool have = false;
     for (auto m : g_rollMenus) if (m == menu) have = true;
     for (auto& m : g_rollMenus) if (!have && !m) { m = menu; have = true; }
     if (!have) g_rollMenus[0] = menu;
-    if (g_sayRollLobby) say_roll(menu, "Rolled: ");
+    if (!g_sayRollLobby) return;
+    RollWait* slot = &g_rollWaits[0];
+    for (auto& w : g_rollWaits) if (w.menu == menu) { slot = &w; break; }
+    if (slot->menu != menu) for (auto& w : g_rollWaits) if (!w.menu) { slot = &w; break; }
+    *slot = { menu, menu_player(menu), 0 };
 }
 typedef void (__fastcall *menuDtor_t)(void* self, void* edx);
 static menuDtor_t g_menuDtorTramp = nullptr;
 static void __fastcall det_menuDtor(void* self, void* edx) {
     for (auto& m : g_rollMenus) if (m == self) m = nullptr;
+    for (auto& w : g_rollWaits) if (w.menu == self) w = {};
     g_menuDtorTramp(self, edx);
 }
-static void roll_start_tick() {   // per frame: the run starts when the client GameEngine leaves floor 0 for 1
+static void roll_start_tick() {   // per frame: lobby messages, and the run start (client GameEngine floor 0 -> 1)
+    for (auto& w : g_rollWaits) {   // at most 4 menus, and only while a roll is waiting for its character
+        if (!w.menu) continue;
+        const uint8_t* p = menu_player(w.menu);
+        if ((p && p != w.oldPlayer) || ++w.frames > ROLL_WAIT_FRAMES) {
+            say_roll(w.menu, "Rolled: ", roll_background(w.menu));
+            w = {};
+        }
+    }
     static int lastFloor = -1;
     if (!g_ge || !*reinterpret_cast<void**>(static_cast<uint8_t*>(g_ge) + OFF_GE_LEVEL)) { lastFloor = -1; return; }
     const int f = *reinterpret_cast<int*>(static_cast<uint8_t*>(g_ge) + OFF_FLOORINDEX);
     if (lastFloor == 0 && f == 1 && g_sayRollStart) {
         auto getClass = reinterpret_cast<int (__fastcall*)(void*, void*)>(g_base + RVA_PLAYERMENU_GET_CLASS);
         for (auto m : g_rollMenus)
-            if (m && getClass(m, nullptr) == 6) say_roll(m, "Starting with: ");
+            if (m && getClass(m, nullptr) == 6) say_roll(m, "Starting with: ", roll_background(m));
     }
     lastFloor = f;
 }
