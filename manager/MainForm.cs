@@ -46,6 +46,12 @@ public class MainForm : Form
     // Looping carry-over toggles, by ini key ([loop] section).
     static readonly string[] LoopOptionKeys = { "loop_reset_shop", "loop_reset_shop_size", "loop_reset_shrines", "loop_keep_fairies", "loop_lose_gold" };
     readonly Dictionary<string, CheckBox> _loopOptChecks = new();
+    // Challenge restriction rules, by ini key ([challenges] section), in display order.
+    static readonly string[] ChallengeRuleKeys = {
+        "no_equip_equipment", "no_equip_items", "weapons_start_unequipped", "no_starting_items",
+        "no_potions", "no_spellbooks", "no_scrolls", "no_skill_trees", "no_bombs", "no_bows",
+        "no_keys", "no_food", "no_carrying", "no_fairy_pickup", "bombs_only_damage" };
+    readonly Dictionary<string, CheckBox> _challengeChecks = new();
     CheckBox _debugCheck = null!;       // dev tools: enables F11 warp + reveals the target dropdown
     Label _warpLabel = null!;
     ComboBox _warpCombo = null!;        // F11 warp target floor (0..12)
@@ -70,6 +76,7 @@ public class MainForm : Form
     CheckBox _randArcheryCheck = null!;          // Random class with Archery tree: also get a bow + 30 arrows
     CheckBox _randHealthCheck = null!;           // Random class: randomized max HP (60-100)
     CheckBox _randWoodsmanCheck = null!;         // Random class: Woodsman trees can be rolled
+    NumericUpDown _maxBgNum = null!;              // picks per character (0 = no limit, stock 1)
     NumericUpDown _randTreeCountNum = null!;      // Random class: how many skill trees to roll (0-16, stock 4)
     CheckBox _midgameSpecCheck = null!;          // Multiplayer: allow new joiners as spectators mid-game (startup)
     CheckBox _lobbyJoinableCheck = null!;        // Multiplayer: keep lobby advertised joinable mid-game (startup)
@@ -576,6 +583,19 @@ public class MainForm : Form
                 Location = new Point(After(randTreeLbl), randTreeY) };
             Tip(_randTreeCountNum, randTreeTip);
             body.Controls.Add(_randTreeCountNum);
+
+            int maxBgY = randTreeY + rowH;
+            string maxBgTip = IniDocs.Desc("max_backgrounds");
+            var maxBgLbl = new Label { Text = IniDocs.Title("max_backgrounds"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, maxBgY + 4) };
+            Tip(maxBgLbl, maxBgTip);
+            body.Controls.Add(maxBgLbl);
+            _maxBgNum = new NumericUpDown {
+                Minimum = 0, Maximum = 255, Value = 1, Width = 64,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(maxBgLbl), maxBgY) };
+            Tip(_maxBgNum, maxBgTip);
+            body.Controls.Add(_maxBgNum);
         }
 
         // ===== MULTIPLAYER ===== (HOST ONLY, except host_settings_sync which both need). The portal fixes
@@ -619,6 +639,24 @@ public class MainForm : Form
                 Location = new Point(x0, 6 + rowH * 2), FlatStyle = FlatStyle.Flat };
             Tip(_mageKeepEnchCheck, IniDocs.Desc("keep_enchants_at_campfire"));
             body.Controls.Add(_mageKeepEnchCheck);
+        }
+
+        // ===== CHALLENGES ===== (restriction rules, two columns)
+        {
+            var body = Section("CHALLENGES").Body;
+            var intro = new Label { Text = "Restriction rules for challenge runs. Mix and match.", AutoSize = true,
+                ForeColor = Muted, Location = new Point(x0, 6) };
+            body.Controls.Add(intro);
+            int y0 = 32, colW = 300, rh = 28, rows = (ChallengeRuleKeys.Length + 1) / 2;
+            for (int i = 0; i < ChallengeRuleKeys.Length; i++)
+            {
+                var key = ChallengeRuleKeys[i];
+                var cb = new CheckBox { Text = IniDocs.Title(key), AutoSize = true, ForeColor = Fg, FlatStyle = FlatStyle.Flat,
+                    Location = new Point(x0 + (i / rows) * colW, y0 + (i % rows) * rh) };
+                Tip(cb, IniDocs.Desc(key));
+                body.Controls.Add(cb);
+                _challengeChecks[key] = cb;
+            }
         }
 
         // ===== DEBUG ===== (F11 warp enable + target dropdown, dropdown hidden until Debug is on)
@@ -732,6 +770,7 @@ public class MainForm : Form
         _startDiffNum.Value = ClampNum(IniDocs.IntValue("start_difficulty", 2), _startDiffNum);
         _loopStartCombo.SelectedIndex = Math.Clamp(IniDocs.IntValue("loop_start_floor", 0), 0, _loopStartCombo.Items.Count - 1);
         foreach (var (k, cb) in _loopOptChecks) cb.Checked = IniDocs.BoolValue(k);
+        foreach (var (k, cb) in _challengeChecks) cb.Checked = IniDocs.BoolValue(k);
         _spawnSpreadStartsNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_starts_at", 3), _spawnSpreadStartsNum);
         _spawnSpreadNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_pct", 0), _spawnSpreadNum);
         _spawnSpreadMaxNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_max_pct", 0), _spawnSpreadMaxNum);
@@ -759,6 +798,7 @@ public class MainForm : Form
         _randHealthCheck.Checked = IniDocs.BoolValue("random_health");
         _randWoodsmanCheck.Checked = IniDocs.BoolValue("random_woodsman_trees");
         _randTreeCountNum.Value = ClampNum(IniDocs.IntValue("random_tree_count", 4), _randTreeCountNum);
+        _maxBgNum.Value = ClampNum(IniDocs.IntValue("max_backgrounds", 1), _maxBgNum);
         _midgameSpecCheck.Checked = IniDocs.BoolValue("allow_midgame_spectators");
         _lobbyJoinableCheck.Checked = IniDocs.BoolValue("keep_lobby_joinable");
         _hostSyncCheck.Checked = IniDocs.BoolValue("host_settings_sync", true);
@@ -850,6 +890,7 @@ public class MainForm : Form
         _mageKeepEnchCheck.Checked = _inst.ReadMageKeepEnchants();
         _loopStartCombo.SelectedIndex = Math.Clamp(_inst.ReadLoopStartFloor(), 0, _loopStartCombo.Items.Count - 1);
         foreach (var (k, cb) in _loopOptChecks) cb.Checked = _inst.ReadLoopOption(k);
+        foreach (var (k, cb) in _challengeChecks) cb.Checked = _inst.ReadBool("challenges", k);
         _scalingStartsNum.Value = Math.Clamp(_inst.ReadScalingStartsAt(), (int)_scalingStartsNum.Minimum, (int)_scalingStartsNum.Maximum);
         _harderByNum.Value = (decimal)Math.Clamp(_inst.ReadHarderByPct(), (double)_harderByNum.Minimum, (double)_harderByNum.Maximum);
         _spawnStartsNum.Value = Math.Clamp(_inst.ReadSpawnIncreaseStartsAt(), (int)_spawnStartsNum.Minimum, (int)_spawnStartsNum.Maximum);
@@ -870,6 +911,7 @@ public class MainForm : Form
         _randHealthCheck.Checked = _inst.ReadRandomHealth();
         _randWoodsmanCheck.Checked = _inst.ReadRandomWoodsmanTrees();
         _randTreeCountNum.Value = Math.Clamp(_inst.ReadRandomTreeCount(), (int)_randTreeCountNum.Minimum, (int)_randTreeCountNum.Maximum);
+        _maxBgNum.Value = ClampNum(_inst.ReadInt("backgrounds", "max_backgrounds", 1), _maxBgNum);
         _midgameSpecCheck.Checked = _inst.ReadAllowMidgameSpectators();
         _lobbyJoinableCheck.Checked = _inst.ReadKeepLobbyJoinable();
         _hostSyncCheck.Checked = _inst.ReadHostSettingsSync();
@@ -1040,6 +1082,7 @@ public class MainForm : Form
     {
         var d = DebugKitValues();
         foreach (var (k, cb) in _loopOptChecks) d[k] = cb.Checked ? "1" : "0";
+        foreach (var (k, cb) in _challengeChecks) d[k] = cb.Checked ? "1" : "0";
         d["gentle_shrine_break"] = _gentleShrineCheck.Checked ? "1" : "0";
         d["stages_per_act"] = ((int)_stagesNum.Value).ToString();
         d["all_elite_enemies"] = _allEliteCheck.Checked ? "1" : "0";
@@ -1047,6 +1090,7 @@ public class MainForm : Form
         d["keep_enchants_at_campfire"] = _mageKeepEnchCheck.Checked ? "1" : "0";
         d["fix_thor_hammer"] = _fixThorCheck.Checked ? "1" : "0";
         d["wisp_damage"] = ((int)_wispDamageNum.Value).ToString();
+        d["max_backgrounds"] = ((int)_maxBgNum.Value).ToString();
         d["wisp_damage_per_loop"] = ((int)_wispDamagePerLoopNum.Value).ToString();
         return d;
     }
