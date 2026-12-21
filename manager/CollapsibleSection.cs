@@ -18,6 +18,11 @@ public sealed class CollapsibleSection : Panel
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Panel Body { get; }
 
+    public string Title => _title;
+
+    /// <summary>Raised when the user folds or unfolds the section by clicking its header.</summary>
+    public event EventHandler? Toggled;
+
     public CollapsibleSection(string title, Color headerColor, int width)
     {
         _title = title;
@@ -33,7 +38,7 @@ public sealed class CollapsibleSection : Panel
             Padding = new Padding(0, 0, 0, 8) };
         Controls.Add(_header);
         Controls.Add(Body);
-        _header.Click += (_, _) => Expanded = !Expanded;
+        _header.Click += (_, _) => { Expanded = !Expanded; Toggled?.Invoke(this, EventArgs.Empty); };
         Body.Resize += (_, _) => Relayout();
         UpdateHeader();
         Relayout();

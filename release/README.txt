@@ -1,5 +1,5 @@
 ===============================================================================
-  V Ultra  -  v1.5.8
+  V Ultra  -  v1.6.0
   A mod for Vagante
 ===============================================================================
 
@@ -34,22 +34,53 @@ in your Steam Library, right-click Vagante > Properties > Installed Files >
 A Steam update or a file verify turns the mod off. Just click Install again.
 
 -------------------------------------------------------------------------------
-  WHAT'S NEW IN v1.5.8
+  WHAT'S NEW IN v1.6.0
 -------------------------------------------------------------------------------
 
-Fixes
-- Thor's Hammer lightning no longer hurts players who don't have the mod, as
-  long as the host has it. It can now hit neutral characters like shopkeepers
-- The Blink Dagger from "Start With Special Weapons" now blinks
-- "Start With Special Weapons" now also gives 99 arrows, since the Arm Cannon
-  fires arrows
+Challenges (new)
+- The game now automatically recognizes some community challenges and
+  pops up a "Challenge Complete!" message when your run completes one.
+- Challenges: Order of the Eyebat (It3mUs3r), Order of the Eyebat EX (Blue),
+  Order of the Eyebat SP (Max9999), Order of the Yellowbat (ddaviddddddd),
+  Special Drone Delivery (arifalien23), Eyebat High Priest (Blue), Open Your
+  Third Eye (arquiusGuy), New Order of the Eyebat (Blue), Order of Everything
+  (Blue), Keymaster (Blue), Order of the Eyebat Master Quest (Blue), Order of
+  the Fish (Blue), New Order of the Fish (chongo), Funeral Service
+  (diammentrodon), Chicken sandwich (in), Order of the Fish Master Quest
+  (Marshall), Order of the Chicken Master Quest (ddaviddddddd)
+- New Challenges section in the manager with rules you can add to a run, in
+  any combination: No armor, No weapons, Start with weapons unequipped, No
+  starting items, No potions, No spell books, No starting spells, No scrolls,
+  No skill trees, No backgrounds, No bombs, No bows, No keys, No food, No
+  picking up chickens/rats/eyebats/boxes, No picking up fairies, Only bombs do
+  damage to enemies
+- Runs that use debug cheats (the F11 warp or any start kit option) don't
+  count toward challenges. The message still pops up, in red, and names the
+  cheats used. The manager shows a banner while any of them is on
 
-Debug
-- New "Say Random Roll In Lobby" setting: when you pick Random in the lobby,
-  you say the skill trees you rolled and your background in chat
-- New "Say Random Roll At Start" setting: a Random character says them again
-  when you walk through the start doorway
-- Both only send chat online
+Backgrounds
+- New "Max backgrounds per character" setting: pick more than one background
+  per character in the lobby. 0 means no limit. Set by the host
+- Four new backgrounds, each with its own picker icon:
+  - Well Read: +1 INT for each unique spell you learn
+  - Dasher: starts with Dash, can't learn other spells
+  - Made For Bloodshed: the Bloody shrine takes 25 HP instead of 33 and
+    sacrifices twice as fast, +1 VIT for each fairy sacrificed
+  - More Experienced: +2 starting levels, -3 LUK, -2 DEF
+- New Random Background Pool section: choose which backgrounds the Random
+  class can roll. Each player sets their own
+
+Cosmetic (new section, each player's own choice)
+- Remove backgrounds when the floor breaks: when a bomb breaks a floor or wall,
+  the leaves and vines drawn over it go too, so you can tell the floor is gone
+- Unique spell book art: every spell gets its own book color, so books that
+  used to look the same can be told apart on the floor or inventory
+
+Changes
+- The Random roll chat debug options now say every character's backgrounds
+- The manager remembers which sections you folded closed
+- Scrolling the mouse wheel in the manager scrolls the page instead of changing
+  whatever number box is under the cursor
 
 Older release notes: https://github.com/ValiantWafer/VUltra/releases
 
