@@ -879,7 +879,7 @@ static int  g_loopStartFloor = 0;        // floorIndex the loop restarts at (0 =
 static int  g_warpFloor = 0;             // F11 warp destination floor (separate from the loop restart)
 // What a loop carries over (host-side: the authoritative GameEngine is the host's, so vanilla clients follow).
 static bool g_loopResetShop    = true;   // the shopkeepers forgive you (no more attack on sight)
-static volatile bool g_gentleShrineBreak = false;  // [npc] breaking a Shackled / Scholar shrine costs 8 / 30 favor, not 200
+static volatile bool g_gentleShrineBreak = false;  // [npc] breaking a Shackled / Scholar shrine costs 8 / 6 favor, not 200
 static volatile bool g_keepEnchants = true;   // [mage] self-enchant buffs (fire/ice/electric) survive the campfire
 static bool g_loopResetShopSize = true;  // shops go back to 2 items (their size grows with gold spent this run)
 static bool g_loopResetShrines = true;   // gods whose shrine you broke stop being angry (negative piety -> 0)
@@ -937,10 +937,21 @@ static bool ini_mtime(FILETIME* out) {
 //   Keys are unique across sections (the manager relies on that too), so overrides key on name only.
 static volatile DWORD g_lastServerStep = 0;   // updated every Server::step; recent => this instance is the MP host
 static void* volatile g_lastServer = nullptr;  // the Server that ran that step (its GameEngine is the authoritative one)
-static const char* const VULTRA_VERSION = "1.6.0";   // bump on any change to what syncs or how
+// Builds sync with each other when their major.minor match (vultra_compat): 1.6.0 and 1.6.3 do. A client
+// only takes the host keys its own build reads (parse_host_cfg), so a key one side lacks stays the client's
+// own. Bump the minor (1.7.0) on any change that an older build can't follow (a new net format, a key whose
+// meaning changed).
+static const char* const VULTRA_VERSION = "1.6.1";
+static bool vultra_compat(const char* v) {
+    int a = -1, b = -1, x = -2, y = -2;
+    if (!v || sscanf_s(v, "%d.%d", &a, &b) != 2) return false;
+    sscanf_s(VULTRA_VERSION, "%d.%d", &x, &y);
+    return a == x && b == y;
+}
 struct CfgKV { char key[40]; char val[24]; };
 static const int CFG_MAX = 128;
 static CfgKV g_cfgSnap[CFG_MAX]; static int g_cfgSnapN = 0;   // last load_config's effective values
+static const char* g_cfgSnapSec[CFG_MAX];                     // each one's ini section (for vultra_synced.ini)
 static CfgKV g_cfgOvr[CFG_MAX];  static int g_cfgOvrN = 0;    // host's values (client only)
 static volatile bool g_cfgOvrActive = false;
 static SRWLOCK g_cfgLock = SRWLOCK_INIT;                      // guards load_config + both tables
@@ -960,8 +971,9 @@ static const char* cfg_ovr_find(const char* key) {
     for (int i = 0; i < g_cfgOvrN; i++) if (_stricmp(g_cfgOvr[i].key, key) == 0) return g_cfgOvr[i].val;
     return nullptr;
 }
-static void cfg_snap_put(const char* key, const char* val) {
+static void cfg_snap_put(const char* sec, const char* key, const char* val) {
     if (!cfg_is_synced(key) || g_cfgSnapN >= CFG_MAX) return;
+    g_cfgSnapSec[g_cfgSnapN] = sec;
     CfgKV& e = g_cfgSnap[g_cfgSnapN++];
     strncpy_s(e.key, key, _TRUNCATE); strncpy_s(e.val, val, _TRUNCATE);
 }
@@ -969,14 +981,14 @@ static void cfg_snap_put(const char* key, const char* val) {
 static UINT cfg_int(const char* sec, const char* key, int def, const char* path) {
     const char* o = cfg_ovr_find(key);
     int v = o ? atoi(o) : (int)GetPrivateProfileIntA(sec, key, def, path);
-    char b[16]; sprintf_s(b, "%d", v); cfg_snap_put(key, b);
+    char b[16]; sprintf_s(b, "%d", v); cfg_snap_put(sec, key, b);
     return (UINT)v;
 }
 static void cfg_str(const char* sec, const char* key, const char* def, char* out, DWORD n, const char* path) {
     const char* o = cfg_ovr_find(key);
     if (o) strncpy_s(out, n, o, _TRUNCATE);
     else   GetPrivateProfileStringA(sec, key, def, out, n, path);
-    cfg_snap_put(key, out);
+    cfg_snap_put(sec, key, out);
 }
 
 static void load_config() {
@@ -1312,10 +1324,25 @@ static void host_on_member(uint64_t lobby, uint64_t member) {
     if (!m || member == g_sl.owner(m, lobby)) return;
     const char* v = g_sl.getMember(m, lobby, member, "vultra_ver");
     if (!v || !*v)                         logmsg("[sync] member %llx does NOT have VUltra", member);
-    else if (!strcmp(v, VULTRA_VERSION))   logmsg("[sync] member %llx has VUltra %s (in sync)", member, v);
+    else if (vultra_compat(v))             logmsg("[sync] member %llx has VUltra %.20s, host has %s (in sync)", member, v, VULTRA_VERSION);
     else logmsg("[sync] member %llx has VUltra %.20s, host has %s (NOT synced)", member, v, VULTRA_VERSION);
 }
 
+// Client: vultra_synced.ini, next to vultramod.ini, is the client's own ini with every synced key set to the
+// value in use. It exists only while the host's settings are applied: the manager shows those values and a
+// "Settings synced from host" banner while it is there, and the client's own again once it is gone.
+static void synced_file_path(char* out) { host_dir_file("vultra_synced.ini", out); }
+static void synced_file_write() {   // caller holds g_cfgLock, right after apply_config_now with the overrides
+    char path[MAX_PATH]; synced_file_path(path);
+    if (!CopyFileA(g_iniPath, path, FALSE)) { logmsg("[sync] couldn't write vultra_synced.ini (%lu)", GetLastError()); return; }
+    for (int i = 0; i < g_cfgSnapN; i++)
+        if (g_cfgSnapSec[i]) WritePrivateProfileStringA(g_cfgSnapSec[i], g_cfgSnap[i].key, g_cfgSnap[i].val, path);
+    WritePrivateProfileStringA(nullptr, nullptr, nullptr, path);   // flush
+}
+static void synced_file_delete() {
+    char path[MAX_PATH]; synced_file_path(path);
+    DeleteFileA(path);
+}
 // Client: drop the host's overrides and go back to the local ini.
 static void client_clear_overrides(const char* why) {
     if (!g_cfgOvrActive) return;
@@ -1324,6 +1351,7 @@ static void client_clear_overrides(const char* why) {
     g_cfgOvrN = 0;
     apply_config_now(why);
     ReleaseSRWLockExclusive(&g_cfgLock);
+    synced_file_delete();
 }
 // Parse "k=v;k=v" strictly: a key must be one this build reads (it's in our own snapshot) and a
 // value must be a plain number. Anything else is skipped. load_config clamps the ranges afterwards.
@@ -1369,7 +1397,7 @@ static void client_apply_from_lobby(const char* why) {
     const char* cfg = g_sl.getData(m, lobby, "vultra_cfg");
     char note[64] = {0};
     if (!ver || !*ver)                       strcpy_s(note, "host has no VUltra");
-    else if (strcmp(ver, VULTRA_VERSION))    sprintf_s(note, "host has VUltra %.20s, we have %s", ver, VULTRA_VERSION);
+    else if (!vultra_compat(ver))            sprintf_s(note, "host has VUltra %.20s, we have %s", ver, VULTRA_VERSION);
     else if (!cfg || !*cfg)                  strcpy_s(note, "host turned sync off");
     if (note[0]) {
         logmsg("[sync] not syncing (%s): %s", why, note);
@@ -1385,9 +1413,10 @@ static void client_apply_from_lobby(const char* why) {
     g_cfgOvrN = n;
     g_cfgOvrActive = true;
     apply_config_now("host settings");
+    synced_file_write();
     ReleaseSRWLockExclusive(&g_cfgLock);
     strncpy_s(lastCfg, cfg, _TRUNCATE);
-    logmsg("[sync] applied %d host settings from lobby %llx (%s)", n, lobby, why);
+    logmsg("[sync] applied %d host settings (VUltra %.20s) from lobby %llx (%s)", n, ver, lobby, why);
 }
 // Client: we entered a lobby. Announce our version, then do the one-time initial read.
 static void client_on_joined(uint64_t lobby) {
@@ -2598,8 +2627,9 @@ static void bgx_host_publish() {
     g_bgSlotsDirty = false;
     logmsg("[bgplus] host published slot backgrounds \"%s\"", s);
 }
-// A client: every slot's extras from the host's table (bgx_table_string's text).
-static void bgx_apply_table(const char* s) {
+// A client: every slot's extras from the host's table (bgx_table_string's text). Returns a bit per slot
+// whose extras changed.
+static unsigned bgx_apply_table(const char* s) {
     BgMask slots[BG_SLOTS] = {};
     for (const char* p = s; *p; ) {
         char* e = nullptr;
@@ -2615,22 +2645,29 @@ static void bgx_apply_table(const char* s) {
         if (*p == '|') p++;
         else if (*p) break;
     }
+    unsigned changed = 0;
+    AcquireSRWLockShared(&g_bgLock);
+    for (int i = 0; i < BG_SLOTS; i++) if (memcmp(&g_bgSlots[i], &slots[i], sizeof slots[i]) != 0) changed |= 1u << i;
+    ReleaseSRWLockShared(&g_bgLock);
     for (int i = 0; i < BG_SLOTS; i++) bg_set_slot(i, slots[i]);
     g_bgSlotsDirty = false;                        // a client publishes nothing
+    return changed;
 }
+static void bg_restat_slots(unsigned slots);   // (below, with the GameEngine pointer)
 static void bgx_client_read(void* m, uint64_t lobby) {
     if (!m || !lobby) return;
     const char* ver = g_sl.getData(m, lobby, "vultra_ver");
     const char* bgp = g_sl.getData(m, lobby, "vultra_bgp");   // a released 1.5.8 host has the same version but not this
-    g_bgHostOk = ver && strcmp(ver, VULTRA_VERSION) == 0 && bgp && strcmp(bgp, "1") == 0;
+    g_bgHostOk = vultra_compat(ver) && bgp && strcmp(bgp, "1") == 0;
     if (!g_bgHostOk) return;
     const char* s = g_sl.getData(m, lobby, "vultra_bgx");
     if (!s) s = "";
     static char last[2048] = {1, 0};
     if (strcmp(s, last) == 0) return;
     strncpy_s(last, s, _TRUNCATE);
-    bgx_apply_table(s);
+    const unsigned changed = bgx_apply_table(s);
     logmsg("[bgplus] read the host's slot backgrounds \"%s\"", s);
+    if (changed) bg_restat_slots(changed);
 }
 static void bgplus_tick() { if (g_bgSlotsDirty) bgx_host_publish(); }   // a bool test per frame
 
@@ -2661,9 +2698,20 @@ static void bg_pick_press(void* self, void* edx, pmVoid_t stock) {
     if (got != oldWin) bgpick_toggle(st, got == -1 ? old : got + sh);   // the stock toggle tells which cell
     sel = st->cnt > 0 ? st->sel[0] : -1;
 }
-static void __fastcall det_bgAttack(void* self, void* edx) { bg_pick_press(self, edx, g_bgAttackTramp); }
-static void __fastcall det_bgJump(void* self, void* edx) { bg_pick_press(self, edx, g_bgJumpTramp); }
+static bool ascetic_press(void* menu, int key);   // (Ascetic: confirm before breaking the vow, below)
+static uint8_t* g_asceticAttackMenu = nullptr;
+static void __fastcall det_bgAttack(void* self, void* edx) {
+    if (ascetic_press(self, 1)) return;              // ASK_CONFIRM: a vow question took it
+    g_asceticAttackMenu = static_cast<uint8_t*>(self);
+    bg_pick_press(self, edx, g_bgAttackTramp);
+    g_asceticAttackMenu = nullptr;
+}
+static void __fastcall det_bgJump(void* self, void* edx) {
+    if (ascetic_press(self, 2)) return;              // ASK_BACK (in the inventory jump grabs the item)
+    bg_pick_press(self, edx, g_bgJumpTramp);
+}
 static void __fastcall det_bgDown(void* self, void* edx) {
+    if (ascetic_press(self, 0)) return;              // ASK_SWITCH
     uint8_t* m = static_cast<uint8_t*>(self);
     if (m && bgp_on_grid(m) && *reinterpret_cast<int*>(m + BGP_OFF_PM_CURY) == BGP_BOTTOM_ROW) {
         BgPick* st = bgpick_for(m);
@@ -2675,6 +2723,7 @@ static void __fastcall det_bgDown(void* self, void* edx) {
     g_bgDownTramp(self, edx);
 }
 static void __fastcall det_bgUp(void* self, void* edx) {
+    if (ascetic_press(self, 0)) return;              // ASK_SWITCH
     uint8_t* m = static_cast<uint8_t*>(self);
     if (m && bgp_on_grid(m) && *reinterpret_cast<int*>(m + BGP_OFF_PM_CURY) == BGP_TOP_ROW) {
         BgPick* st = bgpick_for(m);
@@ -3217,7 +3266,7 @@ static bool wisp_peers_modded() {
             const uint64_t id = g_sl.memberAt(m, lobby, i);
             if (id == owner) continue;
             const char* v = g_sl.getMember(m, lobby, id, "vultra_ver");
-            ok = v && !strcmp(v, VULTRA_VERSION);
+            ok = vultra_compat(v);
         }
     }
     if (ok != cached) logmsg("[wisp] light net sync %s", ok ? "on (every player has this version)" : "off (a player lacks this version)");
@@ -3720,6 +3769,31 @@ static void __fastcall det_initGameState(void* self, void* edx, void* ge) {
 // A live GameEngine pointer, captured every frame from Client::step. GameEngine is a subobject
 // of the singleton Client, so its address is stable for the whole process once captured.
 static void*     g_ge = nullptr;
+// A client: the host's slot table can arrive after the client already built a slot's player and gave it
+// its starting stats from the old table (a quick reroll, say: the last roll's Faithless Heathen set LUK
+// to -13). Redo the starting stats of each player in a changed slot, as updateAllPlayerStats does. Only
+// players that go by their slot: ones with picks of their own (filed here) don't use the table. Runs
+// only when the lobby data changes.
+static void bg_restat_slots(unsigned slots) {
+    if (!g_ge || !g_setStartAttrTramp) return;
+    uint8_t* g = static_cast<uint8_t*>(g_ge);
+    uint8_t** pb = *reinterpret_cast<uint8_t***>(g + OFF_GE_PLAYERS_BEGIN), **pe = *reinterpret_cast<uint8_t***>(g + OFF_GE_PLAYERS_END);
+    for (uint8_t** it = pb; pb && it < pe; it += 2) {
+        uint8_t* p = it[0];
+        if (!p || !player_stats(p)) continue;
+        const int slot = p[BGP_OFF_PLR_SLOT];
+        if (slot >= BG_SLOTS || !(slots >> slot & 1)) continue;
+        bool own = false;
+        AcquireSRWLockShared(&g_bgLock);
+        for (const BgOwner& e : g_bgOwners) if (e.player == p) { own = !e.bySlot; break; }
+        ReleaseSRWLockShared(&g_bgLock);
+        if (own) continue;
+        const int luk = player_stats(p)[STAT_LUK];
+        det_setStartAttr(p, nullptr);   // no shared_ptr to hand over: the game's release skips a null one
+        logmsg("[bgplus] slot %d's backgrounds changed: redid player=%p starting stats, LUK %d -> %d",
+               slot, p, luk, player_stats(p)[STAT_LUK]);
+    }
+}
 static uintptr_t g_clientLoadNextLevelVA = 0;   // Client::loadNextLevel
 static uintptr_t g_setNewGamePlusVA      = 0;   // LevelGenerator::setNewGamePlus
 
@@ -4244,8 +4318,10 @@ static void roll_rolled(uint8_t* menu) {
 }
 typedef void (__fastcall *menuDtor_t)(void* self, void* edx);
 static menuDtor_t g_menuDtorTramp = nullptr;
+static void ascetic_menu_gone(const void* menu);   // (Ascetic: confirm before breaking the vow, below)
 static void __fastcall det_menuDtor(void* self, void* edx) {
     for (auto& w : g_rollWaits) if (w.menu == self) w = {};
+    ascetic_menu_gone(self);
     g_menuDtorTramp(self, edx);
 }
 static void roll_start_tick() {   // per frame: lobby messages, and the run start (client GameEngine floor 0 -> 1)
@@ -6853,9 +6929,9 @@ __declspec(naked) static void det_textBoxBomb() {
 }
 // ---- Forgiving shrine breaking (Shackled, Scholar) ----------------------------------------------------------
 // Shrine::destroyEffect takes 200 from the god's piety (`add eax,-200` at 0x387b84, eax = the piety,
-// edx = Shrine::godType). The Shackled's piety only grows 1 per uncurse scroll and the Scholar's 2 per
-// scroll, so that debt never clears in a run. With the option on they lose 8 and 30 instead. Runs where
-// the shrine breaks (the host), so players without the mod are covered.
+// edx = Shrine::godType). The Shackled's piety only grows 1 per uncurse scroll and the Scholar's 1 per
+// scroll and 3 per spell book, so that debt never clears in a run. With the option on they lose 8 and 6
+// instead. Runs where the shrine breaks (the host), so players without the mod are covered.
 static const int GOD_CURSE_TYPE = 4, GOD_SPELL_TYPE = 5;
 __declspec(naked) static void det_shrineBreakCost() {
     __asm {
@@ -6868,7 +6944,7 @@ __declspec(naked) static void det_shrineBreakCost() {
     notcurse:
         cmp  edx, GOD_SPELL_TYPE
         jne  full
-        sub  eax, 30
+        sub  eax, 6
         ret
     full:
         sub  eax, 200
@@ -7527,6 +7603,11 @@ static int bomber_level_of(const void* ent) {
 // it in the explosion's net state (bit 2 of EntityState::flags2; an explosion, SpellType 3, sends only bits
 // 0-1 there) and det_spellSetState files the copy here, its caster (the thrower) as the thrower.
 static const uint32_t BOMBER_SPARES_NET_BIT = 0x4;
+// A shadow bomb's blast (no knockback on players or bombs, see shadow_pushes) is marked the same way, bit 3.
+static const uint32_t SHADOW_BLAST_NET_BIT = 0x8;
+static bool shadow_blast_is(const uint8_t* spell);                                        // (Party, below)
+static void shadow_blast_record(const void* spell, float cx, float cy, bool fromNet);
+static void shadow_blast_forget_net(const void* spell);
 // An entry is only good while its explosion can still be around (a couple of seconds): the address of a
 // finished one gets reused by new objects, and a weapon there counted as an Incendiary blast (axe hits set
 // enemies burning). The source must also still be a SpellEntity.
@@ -7598,13 +7679,22 @@ static void* __fastcall det_spellGetState(void* self, void* edx) {
     uint8_t* s = static_cast<uint8_t*>(self);
     if (*reinterpret_cast<int*>(s + 0x224) == 3 && bomb_blast_spares(s))
         *reinterpret_cast<uint32_t*>(s + 0x70) |= BOMBER_SPARES_NET_BIT;   // state (+0x54) flags2 (+0x1c)
+    if (shadow_blast_is(s))
+        *reinterpret_cast<uint32_t*>(s + 0x70) |= SHADOW_BLAST_NET_BIT;
     return st;
 }
 static void __fastcall det_spellSetState(void* self, void* edx, void* st) {
     g_spellSetStateTramp(self, edx, st);
     uint8_t* s = static_cast<uint8_t*>(self);
     if (!st || *reinterpret_cast<int*>(s + 0x224) != 3) return;
-    const bool mark = (*reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(st) + 0x1c) & BOMBER_SPARES_NET_BIT) != 0;
+    const uint32_t f2 = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(st) + 0x1c);
+    if (f2 & SHADOW_BLAST_NET_BIT) {
+        if (!shadow_blast_is(s)) logmsg("[brutalist] party: net blast %p is a shadow bomb's (no knockback)", s);
+        shadow_blast_record(s, ent_cx(s), ent_cy(s), true);
+    } else {
+        shadow_blast_forget_net(s);                                        // a reused address
+    }
+    const bool mark = (f2 & BOMBER_SPARES_NET_BIT) != 0;
     BombBlast* b = bomb_blast_entry(s);
     if (mark) {
         const void* caster = *reinterpret_cast<void* const*>(s + 0x218);   // SpellEntity::caster
@@ -7662,8 +7752,35 @@ static const void* bomb_fire_thrower(const uint8_t* unit) {
         if (h.unit == unit && GetTickCount() - h.tick <= BOMB_FIRE_CREDIT_MS) return h.thrower;
     return nullptr;
 }
-// Drop a bomb (small or regular) at a spot on the level, as a loose item.
-static void drop_bomb_at(void* level, float x, float y, bool smallBomb) {
+// Small bombs a kill made for a Bomber player: that player picks one up by touching it (Item::step,
+// det_itemStep), as arrows are when you carry some. Each entry holds a reference to its item, so the address
+// can't be reused while it's listed. An entry goes when its player picks it up, and an old one is dropped
+// (and its reference released) when the ring wraps. Only the host fills it (drops happen there).
+struct AutoBomb { uint8_t* item; void* ctrl; uint8_t* owner; DWORD bagAt; };   // bagAt: 0 = picked up by touch, else into the bag at that tick
+static AutoBomb g_autoBombs[32];
+static int g_autoBombNext = 0;
+static volatile long g_autoBombCount = 0;      // listed entries (det_itemStep returns after one test when 0)
+static void auto_bomb_clear(AutoBomb& a) {
+    if (!a.item) return;
+    void* ctrl = a.ctrl;
+    a = AutoBomb{};
+    InterlockedDecrement(&g_autoBombCount);
+    release_shared_block(ctrl);
+}
+static void auto_bomb_add(uint8_t* item, void* ctrl, uint8_t* owner, DWORD bagAt = 0) {
+    AutoBomb& a = g_autoBombs[g_autoBombNext];
+    g_autoBombNext = (g_autoBombNext + 1) % 32;
+    auto_bomb_clear(a);
+    if (ctrl) InterlockedIncrement(reinterpret_cast<long*>(static_cast<uint8_t*>(ctrl) + 4));
+    a = AutoBomb{ item, ctrl, owner, bagAt };
+    InterlockedIncrement(&g_autoBombCount);
+}
+// Drop a bomb (small or regular) at a spot on the level, as a loose item. With an owner (the Bomber player
+// whose kill made it): at Bomber 4 it goes into the owner's bag (left where it is if the bag is full), and
+// below that a small one is listed for picking up by touch. The bag move waits 0.4 s: a joined player's game
+// puts an item in its bag when the item's net state names it the holder, and ignores that for an item it has
+// never seen, which a bomb made and picked up in the same frame is.
+static void drop_bomb_at(void* level, float x, float y, bool smallBomb, uint8_t* owner = nullptr, int lvl = 0) {
     if (!level || !g_makeItemVA || !g_addEntityTramp) return;
     int type = ITEMTYPE_BOMB, count = 1;
     void* sp[2] = {nullptr, nullptr};
@@ -7676,6 +7793,11 @@ static void drop_bomb_at(void* level, float x, float y, bool smallBomb) {
         small_bomb_dress(item);
     }
     g_addEntityTramp(level, &sp);
+    if (owner && lvl >= 4 && g_invPickUpVA) {
+        auto_bomb_add(static_cast<uint8_t*>(sp[0]), sp[1], owner, (GetTickCount() + 400) | 1);
+    } else if (owner && smallBomb) {
+        auto_bomb_add(static_cast<uint8_t*>(sp[0]), sp[1], owner);
+    }
     release_shared_block(sp[1]);
 }
 // Unit::addStatusEffect(type, frames, shared_ptr<Entity> source) + xmm3 magnitude, thiscall, ret 0x10 (0x3e7f40).
@@ -7763,13 +7885,16 @@ static int __fastcall det_unitHurt(void* self, void* edx, const void* meta) {
     // for one vanished when picked up, so they drop no bombs either.
     if (u[0x1e0]) { logmsg("[bomber] respawned enemy %p: no bomb drop", u); return r; }
     bool drop = false, smallBomb = true;
-    if (bombThrower && lvl >= 2) { drop = true; smallBomb = (rand() % 100) >= 5; }   // 95% small, 5% regular
-    else drop = (rand() % 100) < 10;                                                 // level 1: 10%
+    if (bombThrower && lvl >= 2) {
+        drop = true;
+        smallBomb = !u[0x217] && (rand() % 100) >= 5;                                // 95% small, 5% regular, a boss (Unit::isBoss) always regular
+    }
+    else drop = (bombThrower || !u[0x217]) && (rand() % 100) < 10;                   // level 1: 10% (a boss only to a bomb)
     if (!drop) return r;
     void* level = *reinterpret_cast<void**>(u + OFF_ENT_LEVEL2);
     float cx = *reinterpret_cast<float*>(u + 0xac) + *reinterpret_cast<float*>(u + 0xc0) * 0.5f;
     float cy = *reinterpret_cast<float*>(u + 0xb0) + *reinterpret_cast<float*>(u + 0xc4) * 0.5f;
-    drop_bomb_at(level, cx, cy, smallBomb);
+    drop_bomb_at(level, cx, cy, smallBomb, static_cast<uint8_t*>(const_cast<void*>(killer)), lvl);
     logmsg("[bomber] %s kill of %p (vtbl rva 0x%x) dropped a %s bomb (level %d)", bombThrower ? "bomb" : "plain", u,
            (unsigned)(*reinterpret_cast<uintptr_t*>(u) - g_base), smallBomb ? "small" : "regular", lvl);
     return r;
@@ -7835,6 +7960,109 @@ __declspec(naked) static void det_stepBomb() {
         jmp  dword ptr [g_stepBombTramp]
     }
 }
+// Item::step (thiscall, no args), after the stock step: a listed small bomb its owner touches goes into the
+// owner's bag, under the same rules as Player::doCollision's arrow pickup (not dead +0x148, not held
+// +0x256, not in a shop +0x55c). Every item steps, so it returns after one test while the list is empty.
+typedef void (__fastcall *itemStep_t)(void* self, void* edx);
+static itemStep_t g_itemStepTramp = nullptr;
+static void __fastcall det_itemStep(void* self, void* edx) {
+    g_itemStepTramp(self, edx);
+    if (!g_autoBombCount) return;
+    uint8_t* it = static_cast<uint8_t*>(self);
+    for (auto& a : g_autoBombs) {
+        if (a.item != it) continue;
+        uint8_t* o = a.owner;
+        if (it[0x148] || !is_player_any(o) || *reinterpret_cast<void**>(o + OFF_ENT_LEVEL2) != *reinterpret_cast<void**>(it + OFF_ENT_LEVEL2)) {
+            auto_bomb_clear(a);                                // gone, or its player is gone or elsewhere
+            return;
+        }
+        auto held = [&](size_t off) { uint8_t* c = *reinterpret_cast<uint8_t**>(it + off); return c && *reinterpret_cast<int*>(c + 4) != 0; };
+        if (held(0x53c) || held(0x548)) { auto_bomb_clear(a); return; }   // Item::holder / holderEntity: someone has it already
+        if (it[0x256] || it[0x55c] || o[0x148] || *reinterpret_cast<float*>(o + 0x10c) <= 0.0f) return;   // Unit::hp (the server's copy of a remote player keeps +0xb80 at 0)
+        if (a.bagAt) {                                         // Bomber 4: into the bag once its time comes
+            if ((LONG)(GetTickCount() - a.bagAt) < 0) return;
+            void* ctrl = a.ctrl;
+            if (ctrl) InterlockedIncrement(reinterpret_cast<long*>(static_cast<uint8_t*>(ctrl) + 4));   // the by-value pickUp arg
+            inv_pickup_item(o + OFF_PLAYER_INVENTORY, it, ctrl);
+            logmsg("[bomber] contact fuse: %s bomb %p went to player %p's bag", it[OFF_ITEM_SMALL] ? "small" : "regular", it, o);
+            auto_bomb_clear(a);
+            return;
+        }
+        const float ix = *reinterpret_cast<float*>(it + 0xac), iy = *reinterpret_cast<float*>(it + 0xb0);
+        const float iw = *reinterpret_cast<float*>(it + 0xc0), ih = *reinterpret_cast<float*>(it + 0xc4);
+        const float px = *reinterpret_cast<float*>(o + 0xac), py = *reinterpret_cast<float*>(o + 0xb0);
+        const float pw = *reinterpret_cast<float*>(o + 0xc0), ph = *reinterpret_cast<float*>(o + 0xc4);
+        if (!(ix < px + pw && px < ix + iw && iy < py + ph && py < iy + ih)) return;
+        void* ctrl = a.ctrl;
+        if (ctrl) InterlockedIncrement(reinterpret_cast<long*>(static_cast<uint8_t*>(ctrl) + 4));   // the by-value pickUp arg
+        inv_pickup_item(o + OFF_PLAYER_INVENTORY, it, ctrl);
+        logmsg("[bomber] player %p picked up its small bomb %p by touch", o, it);
+        auto_bomb_clear(a);
+        return;
+    }
+}
+// Small bombs come back to the bow slot. Inventory::dropDecrement (thiscall, out shared_ptr<Item>*, then
+// the item by value, ret 0xc) is how Player::stopAttack throws one of a stack: a small bomb thrown from the
+// ranged slot (Inventory::currRangeItem +0x340) marks its player, and a small bomb that player picks up
+// later while the ranged slot is empty and the bag has no other small bombs is equipped there (det_invPickUp,
+// as the stock game does when a thrown boomerang comes back).
+static const size_t OFF_INV_CURR_RANGE_ITEM = 0x340;
+static const void* g_sbRangedUsers[8];
+static int g_sbRangedNext = 0;
+static bool sb_ranged_user(const void* player) {
+    for (const void* q : g_sbRangedUsers) if (q == player) return true;
+    return false;
+}
+typedef void* (__fastcall *dropDecrement_t)(void* inv, void* edx, void* out, void* itemPtr, void* itemCtrl);
+static dropDecrement_t g_dropDecTramp = nullptr;
+static void* __fastcall det_dropDecrement(void* inv, void* edx, void* out, void* itemPtr, void* itemCtrl) {
+    uint8_t* v = static_cast<uint8_t*>(inv);
+    if (is_small_bomb(itemPtr) && *reinterpret_cast<void**>(v + OFF_INV_CURR_RANGE_ITEM) == itemPtr) {
+        const void* player = v - OFF_PLAYER_INVENTORY;
+        if (!sb_ranged_user(player)) {
+            g_sbRangedUsers[g_sbRangedNext] = player;
+            g_sbRangedNext = (g_sbRangedNext + 1) % 8;
+            logmsg("[woodsman] player %p throws small bombs from the bow slot", player);
+        }
+    }
+    return g_dropDecTramp(inv, edx, out, itemPtr, itemCtrl);
+}
+static bool bag_has_small_bomb(const uint8_t* player) {
+    uint8_t* const* cols = *reinterpret_cast<uint8_t* const* const*>(player + OFF_PLAYER_BAG);
+    for (int c = 0; cols && c < 7; c++)
+        for (int r = 0; cols[c] && r < 5; r++)
+            if (is_small_bomb(*reinterpret_cast<void* const*>(cols[c] + r * 8))) return true;
+    return false;
+}
+// Inventory::equipItem(shared_ptr<Item>, 1), thiscall, ret 0xc: as Projectile::doCollision equips a caught boomerang.
+__declspec(naked) static void inv_equip_item_1(void* inv, void* itemPtr, void* itemCtrl) {
+    __asm {
+        push ebp
+        mov  ebp, esp
+        push 1
+        push dword ptr [ebp+0x10]      // itemCtrl
+        push dword ptr [ebp+0x0c]      // itemPtr
+        mov  ecx, [ebp+0x08]           // inv (this)
+        mov  eax, g_invEquipVA
+        call eax
+        mov  esp, ebp
+        pop  ebp
+        ret
+    }
+}
+// det_invPickUp: before the pickup, whether this small bomb should go to the bow slot after it.
+static bool sb_should_equip(void* inv, const void* item) {
+    const uint8_t* v = static_cast<const uint8_t*>(inv);
+    const uint8_t* player = v - OFF_PLAYER_INVENTORY;
+    return g_invEquipVA && is_small_bomb(item) && sb_ranged_user(player)
+        && !*reinterpret_cast<void* const*>(v + OFF_INV_CURR_RANGE_ITEM) && !bag_has_small_bomb(player);
+}
+static void sb_equip_after_pickup(void* inv, void* item, void* ctrl) {   // ctrl: a reference that is ours
+    const uint8_t* v = static_cast<const uint8_t*>(inv);
+    if (*reinterpret_cast<void* const*>(v + OFF_INV_CURR_RANGE_ITEM)) { release_shared_block(ctrl); return; }
+    inv_equip_item_1(inv, item, ctrl);                                    // takes our reference
+    logmsg("[woodsman] small bomb %p back in player %p's bow slot", item, v - OFF_PLAYER_INVENTORY);
+}
 static void install_bomber_tree() {
     void** club = reinterpret_cast<void**>(g_base + RVA_CLUB_VTABLE);
     for (int i = 0; i < 5; i++) g_bomberVtbl[i] = club[i - 1];
@@ -7846,6 +8074,9 @@ static void install_bomber_tree() {
     g_unitHurtTramp = reinterpret_cast<unitHurt_t>(install_detour(0x003e6aa0, (void*)&det_unitHurt, 6, hurtPro, 6));
     g_projCtorTramp = install_detour(0x0031ff10, (void*)&det_projCtor, 5, pro, 5);
     g_stepBombTramp = install_detour(0x00332180, (void*)&det_stepBomb, 6, stepPro, 6);
+    g_itemStepTramp = reinterpret_cast<itemStep_t>(install_detour(0x0022b6b0, (void*)&det_itemStep, 5, pro, 5));
+    g_dropDecTramp = reinterpret_cast<dropDecrement_t>(install_detour(0x0020e4c0, (void*)&det_dropDecrement, 5, pro, 5));
+    logmsg("[bomber] item step %s, dropDecrement %s", g_itemStepTramp ? "ok" : "FAILED", g_dropDecTramp ? "ok" : "FAILED");
     const uint8_t getPro[6] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8};       // push ebp; mov ebp,esp; and esp,-8
     g_spellGetStateTramp = reinterpret_cast<spellGetState_t>(install_detour(0x003a1190, (void*)&det_spellGetState, 6, getPro, 6));
     g_spellSetStateTramp = reinterpret_cast<spellSetState_t>(install_detour(0x003a18e0, (void*)&det_spellSetState, 5, pro, 5));
@@ -8583,9 +8814,42 @@ static void* g_healCircleTramp = nullptr;
 // wall from it) is only avoided by skipping the collision. The bomb's separate SPELL_PUSH (bomb_push_spares)
 // skips players the same way. `other` is doCollision's const shared_ptr<Entity>&.
 static bool thor_bolt_skips(const uint8_t* spell, void* const* other);   // (Fix Thor's Hammer, below)
+static bool shadow_push_is(const uint8_t* spell);
+// The shadow's bombs don't knock players back or move bombs. Its push (SPELL_PUSH, which only shoves) skips
+// them. Its blast still hits them (damage, and setting off a bomb), and their velocity is put back after:
+// Player::applyImpulse adds to +0xb4/+0xb8 and clears +0x490, and a projectile's moves the same velocity.
+static bool shadow_pushes(const uint8_t* spell, void* const* other) {
+    const uint8_t* e = static_cast<const uint8_t*>(*other);
+    const bool player = is_player_any(e);
+    const bool bomb = !player && bomb_projectile_thrower(e) != nullptr;
+    if (!player && !bomb) return false;
+    if (player && (bomb_blast_spares(spell) || bomb_push_spares(spell))) return false;   // the Bomber skip has it
+    if (shadow_push_is(spell)) {
+        static const void* lastPush = nullptr; static const void* lastPushed = nullptr;
+        if (lastPush != spell || lastPushed != e) {
+            lastPush = spell; lastPushed = e;
+            logmsg("[brutalist] party: shadow bomb push passes %s %p", player ? "player" : "bomb", e);
+        }
+        return true;
+    }
+    if (!shadow_blast_is(spell)) return false;
+    uint8_t* t = const_cast<uint8_t*>(e);
+    const float vx = *reinterpret_cast<float*>(t + 0xb4), vy = *reinterpret_cast<float*>(t + 0xb8);
+    const uint8_t b490 = player ? t[0x490] : 0;
+    reinterpret_cast<void (__fastcall*)(const void*, void*, void* const*)>(g_spellCollTramp)(spell, nullptr, other);
+    *reinterpret_cast<float*>(t + 0xb4) = vx; *reinterpret_cast<float*>(t + 0xb8) = vy;
+    if (player) t[0x490] = b490;
+    static const void* lastBlast = nullptr; static const void* lastHit = nullptr;
+    if (lastBlast != spell || lastHit != e) {
+        lastBlast = spell; lastHit = e;
+        logmsg("[brutalist] party: shadow bomb blast on %s %p (no knockback)", player ? "player" : "bomb", e);
+    }
+    return true;
+}
 static int __cdecl bomber_blast_skips(const uint8_t* spell, void* const* other) {
     if (!other || !*other) return 0;
     if (thor_bolt_skips(spell, other)) return 1;        // Thor's Hammer bolts spare you and your side
+    if (shadow_pushes(spell, other)) return 1;          // handled (the blast ran the collision itself)
     if (!is_player_any(*other)) return 0;
     if (bomb_push_spares(spell)) {                       // the bomb's push: no knockback
         static const void* lastPush = nullptr; static const void* lastPushed = nullptr;
@@ -8691,6 +8955,36 @@ static bool clone_small_bomb_weapon(const uint8_t* w) {
 // (deathEffect), so a flagged bomb vanished on landing. They're told apart by this list instead (an entry
 // is dropped when its bomb explodes), for the small-bomb look and half damage.
 struct ShadowBomb { const uint8_t* proj; bool isSmall; };
+// The shadow's explosions (and the spot, for telling its SPELL_PUSH apart, as bomb_push_spares does).
+// A net copy's spot is the blast's centre (the host's push is at the bomb's, close enough for the match).
+static struct { const void* spell; DWORD at; float cx, cy; bool fromNet; } g_shadowBlasts[8];
+static int g_shadowBlastNext = 0;
+static void shadow_blast_record(const void* spell, float cx, float cy, bool fromNet) {
+    for (auto& b : g_shadowBlasts)
+        if (b.spell == spell) { b = { spell, GetTickCount(), cx, cy, fromNet }; return; }
+    g_shadowBlasts[g_shadowBlastNext] = { spell, GetTickCount(), cx, cy, fromNet };
+    g_shadowBlastNext = (g_shadowBlastNext + 1) % 8;
+}
+static void shadow_blast_forget_net(const void* spell) {
+    for (auto& b : g_shadowBlasts) if (b.spell == spell && b.fromNet) b.spell = nullptr;
+}
+static bool shadow_blast_is(const uint8_t* spell) {
+    if (!spell || *reinterpret_cast<const uintptr_t*>(spell) != g_base + RVA_SPELLENTITY_VTABLE) return false;
+    if (*reinterpret_cast<const int*>(spell + 0x224) != 3) return false;               // SPELL_EXPLOSION
+    const DWORD now = GetTickCount();
+    for (const auto& b : g_shadowBlasts) if (b.spell == spell && now - b.at <= BOMB_BLAST_LIFE_MS) return true;
+    return false;
+}
+static bool shadow_push_is(const uint8_t* spell) {
+    if (!spell || *reinterpret_cast<const uintptr_t*>(spell) != g_base + RVA_SPELLENTITY_VTABLE) return false;
+    if (*reinterpret_cast<const int*>(spell + 0x224) != 0) return false;               // SPELL_PUSH
+    const float x = ent_cx(spell), y = ent_cy(spell);
+    const DWORD now = GetTickCount();
+    for (const auto& b : g_shadowBlasts)
+        if (b.spell && now - b.at <= BOMB_PUSH_LIFE_MS && fabsf(b.cx - x) <= BOMB_PUSH_MATCH_PX && fabsf(b.cy - y) <= BOMB_PUSH_MATCH_PX)
+            return true;
+    return false;
+}
 static thread_local ShadowBomb g_shadowBombs[16];
 static thread_local int g_shadowBombNext = 0;
 static ShadowBomb* shadow_bomb_entry(const uint8_t* proj) {
@@ -8710,6 +9004,7 @@ static void shadow_bomb_explosion(const uint8_t* proj, uint8_t* spell) {
     if (!q) return;
     q->proj = nullptr;
     if (!spell) return;
+    shadow_blast_record(spell, ent_cx(proj), ent_cy(proj), false);
     int* mn = reinterpret_cast<int*>(spell + 0x1fc);
     int* mx = reinterpret_cast<int*>(spell + 0x200);
     const int was = *mn;
@@ -10753,6 +11048,145 @@ __declspec(naked) static bool inv_is_equipped(void* inv, void* itemPtr, void* it
 }
 typedef void (__fastcall *useItemAt_t)(void* inv, void* edx, int x, int y, int useOnInventory, int noEffects);
 static useItemAt_t g_useItemAtTramp = nullptr;
+static void __fastcall det_useItemAt(void* inv, void* edx, int x, int y, int useOnInventory, int noEffects);
+
+// ---- Ascetic: confirm before breaking the vow ------------------------------------------------------------------
+// Inventory::useItemAt breaks an Ascetic's vow (Player::breakAsceticVow, Player+0x8d8 asceticVow) when it
+// equips an equipable item that isn't a melee weapon or a bow-slot item: worn gear. Only the game that runs
+// the player does it (breakAsceticVow skips a player with Entity::clientSide +0xa2 set), so the question is
+// asked there too. When that player's menu confirm (PlayerMenu::attack) would equip such an item, the equip
+// waits and a Yes / No box shows over that player's own menu (drawn after PlayerMenu::drawMenu, so it covers
+// nobody else's). That menu's buttons answer it: a direction switches between the two, confirm picks one,
+// back or closing the menu is No. No is picked to start with. Yes runs the held useItemAt.
+struct AsceticAsk { uint8_t* menu; void* inv; const void* item; int x, y, useOnInv, noEffects; bool yes; };
+static AsceticAsk g_asceticAsk[4];
+// g_asceticAttackMenu (with the picker's hooks, above): inside PlayerMenu::attack, its menu (game thread only)
+static bool g_asceticBypass = false;             // a Yes running the held equip
+static const size_t OFF_MENU_OPEN = 0x335d;      // PlayerMenu::menuOpen
+static const size_t OFF_MENU_INV_SPRITE = 0xb68; // PlayerMenu::baseInventorySprite (a Sprite: Transformable at +0, w/h ints +0x110/+0x114)
+static const size_t OFF_PLAYER_ASCETIC_VOW = 0x8d8;
+static const int BG_ASCETIC = 9;
+static AsceticAsk* ascetic_ask_for(const void* menu) {
+    for (auto& a : g_asceticAsk) if (a.menu && a.menu == menu) return &a;
+    return nullptr;
+}
+static void* ascetic_cell_item(void* inv, int x, int y) {
+    void*** grid = *reinterpret_cast<void****>(static_cast<uint8_t*>(inv) + 0x300);
+    return unsigned(x) < 7 && unsigned(y) < 5 && grid && grid[x] ? grid[x][y * 2] : nullptr;
+}
+// det_useItemAt: hold this equip for the question? Only a press of the player's own menu confirm.
+static bool ascetic_holds(void* inv, int x, int y, int useOnInv, int noEffects) {
+    uint8_t* m = g_asceticAttackMenu;
+    if (!m || g_asceticBypass || noEffects || g_ruleInStartKit) return false;
+    uint8_t* v = static_cast<uint8_t*>(inv);
+    uint8_t* p = v - OFF_PLAYER_INVENTORY;
+    if (menu_player(m) != p || p[0xa2] || !p[OFF_PLAYER_ASCETIC_VOW] || p[0x808] || !player_has_bg(p, BG_ASCETIC)) return false;
+    if (v[0x2cc] || v[0x2f4] || unsigned(x) >= 7 || unsigned(y) >= 5) return false;   // moving an item, or using one on another
+    void*** grid = *reinterpret_cast<void****>(v + 0x300);
+    void** cell = grid && grid[x] ? grid[x] + y * 2 : nullptr;
+    const uint8_t* item = cell ? static_cast<const uint8_t*>(cell[0]) : nullptr;
+    if (!item || !item[0x1ff]) return false;                                            // Item::equipable
+    const int t = *reinterpret_cast<const int*>(item + 0x20c);
+    if ((t > 44 && t < 91) || t == 231 || (t > 92 && t < 97) || (t >= 100 && t <= 104)) return false;   // melee, bow slot (as useItemAt tells them)
+    void* ctrl = cell[1];
+    if (ctrl) InterlockedIncrement(reinterpret_cast<long*>(static_cast<uint8_t*>(ctrl) + 4));   // by-value arg
+    if (inv_is_equipped(inv, cell[0], ctrl)) return false;                             // taking it off breaks nothing
+    AsceticAsk* a = ascetic_ask_for(m);
+    if (!a) for (auto& e : g_asceticAsk) if (!e.menu) { a = &e; break; }
+    if (!a) return false;
+    *a = AsceticAsk{ m, inv, item, x, y, useOnInv, noEffects, false };
+    logmsg("[ascetic] player %p: equipping item type %d would break the vow, asking", p, t);
+    return true;
+}
+// A press on a menu with a question showing. Returns true when the question took it.
+enum { ASK_SWITCH, ASK_CONFIRM, ASK_BACK, ASK_CLOSE };
+static bool ascetic_press(void* menu, int key) {
+    AsceticAsk* a = ascetic_ask_for(menu);
+    if (!a) return false;
+    if (key == ASK_SWITCH) { a->yes = !a->yes; return true; }
+    const AsceticAsk held = *a;
+    *a = AsceticAsk{};
+    if (key == ASK_CONFIRM && held.yes) {
+        if (ascetic_cell_item(held.inv, held.x, held.y) != held.item) {   // moved or gone meanwhile
+            logmsg("[ascetic] the item moved before the answer: nothing equipped");
+            return true;
+        }
+        logmsg("[ascetic] Yes: equipping, the vow breaks");
+        g_asceticBypass = true;
+        det_useItemAt(held.inv, nullptr, held.x, held.y, held.useOnInv, held.noEffects);
+        g_asceticBypass = false;
+    } else {
+        logmsg("[ascetic] No: the item stays in the pack");
+    }
+    return key != ASK_CLOSE;   // closing the menu still closes it
+}
+static void ascetic_menu_gone(const void* menu) {
+    for (auto& a : g_asceticAsk) if (a.menu == menu) a = AsceticAsk{};
+}
+static ChalText g_askText, g_askYes[2], g_askNo[2];   // [0] not picked, [1] picked
+static void* g_askFont = nullptr;
+static void ascetic_draw(uint8_t* m, void* target) {
+    AsceticAsk* a = ascetic_ask_for(m);
+    if (!a || !target) return;
+    if (!m[OFF_MENU_OPEN]) { ascetic_menu_gone(m); return; }   // closed some other way: No
+    if (!chal_texts_ready()) return;
+    if (g_askFont != g_chalFont) {
+        g_askFont = g_chalFont;
+        chal_text_build(g_askText, "Break your Ascetic vow?", 8, 235, 225, 200);
+        chal_text_build(g_askYes[0], "Yes", 8, 140, 140, 140);
+        chal_text_build(g_askYes[1], "Yes", 8, 255, 220, 110);
+        chal_text_build(g_askNo[0], "No", 8, 140, 140, 140);
+        chal_text_build(g_askNo[1], "No", 8, 255, 220, 110);
+    }
+    const uint8_t* s = m + OFF_MENU_INV_SPRITE;   // the inventory panel, as drawMenu placed it this frame
+    const float sx = *reinterpret_cast<const float*>(s + 0x18), sy = *reinterpret_cast<const float*>(s + 0x1c);
+    const float px = *reinterpret_cast<const float*>(s + 0xc) - *reinterpret_cast<const float*>(s + 0x4) * sx;
+    const float py = *reinterpret_cast<const float*>(s + 0x10) - *reinterpret_cast<const float*>(s + 0x8) * sy;
+    const float pw = *reinterpret_cast<const int*>(s + 0x110) * sx, ph = *reinterpret_cast<const int*>(s + 0x114) * sy;
+    const float PAD = 4.f, GAP = 16.f, H = 28.f;
+    ChalText& yes = g_askYes[a->yes ? 1 : 0];
+    ChalText& no = g_askNo[a->yes ? 0 : 1];
+    const float optW = yes.w + GAP + no.w;
+    const float w = std::floor((g_askText.w > optW ? g_askText.w : optW) + PAD * 2.f);
+    const float x = std::floor(px + (pw - w) * 0.5f), y = std::floor(py + (ph - H) * 0.5f);
+    chal_rect(target, x - 1.f, y - 1.f, w + 2.f, H + 2.f, 220, 60, 50, 255);   // red border: it breaks something
+    chal_rect(target, x, y, w, H, 20, 20, 30, 240);
+    chal_text_draw(g_askText, target, x + (w - g_askText.w) * 0.5f, y + 2.f, 1.f);
+    const float ox = x + (w - optW) * 0.5f;
+    chal_text_draw(yes, target, ox, y + 14.f, 1.f);
+    chal_text_draw(no, target, ox + yes.w + GAP, y + 14.f, 1.f);
+}
+// PlayerMenu's other buttons (attack, jump, up and down are hooked by the background picker, which asks first).
+typedef void (__fastcall *pmArg_t)(void* self, void* edx, int arg);
+typedef void (__fastcall *pmDraw_t)(void* self, void* edx, void* target);
+static pmVoid_t g_askLeftTramp = nullptr, g_askRightTramp = nullptr, g_askToggleTramp = nullptr;
+static pmArg_t  g_askCancelTramp = nullptr, g_askCycleTramp = nullptr;
+static pmDraw_t g_askDrawTramp = nullptr;
+static void __fastcall det_askLeft(void* self, void* edx)   { if (!ascetic_press(self, ASK_SWITCH)) g_askLeftTramp(self, edx); }
+static void __fastcall det_askRight(void* self, void* edx)  { if (!ascetic_press(self, ASK_SWITCH)) g_askRightTramp(self, edx); }
+static void __fastcall det_askToggle(void* self, void* edx) { ascetic_press(self, ASK_CLOSE); g_askToggleTramp(self, edx); }
+static void __fastcall det_askCancel(void* self, void* edx, int arg) { if (!ascetic_press(self, ASK_BACK)) g_askCancelTramp(self, edx, arg); }
+static void __fastcall det_askCycle(void* self, void* edx, int arg)  { if (!ascetic_ask_for(self)) g_askCycleTramp(self, edx, arg); }
+static void __fastcall det_askDraw(void* self, void* edx, void* target) {
+    g_askDrawTramp(self, edx, target);
+    if (g_asceticAsk[0].menu || g_asceticAsk[1].menu || g_asceticAsk[2].menu || g_asceticAsk[3].menu)
+        ascetic_draw(static_cast<uint8_t*>(self), target);
+}
+static void install_ascetic_ask() {
+    const uint8_t pro5[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};                // push ebp; mov ebp,esp; push -1
+    const uint8_t pro6[6] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8};          // push ebp; mov ebp,esp; and esp,-8
+    const uint8_t drawPro[6] = {0x53, 0x8B, 0xDC, 0x83, 0xEC, 0x08};       // push ebx; mov ebx,esp; sub esp,8
+    g_askLeftTramp   = reinterpret_cast<pmVoid_t>(install_detour(0x0031b2d0, (void*)&det_askLeft, 5, pro5, 5));     // PlayerMenu::left
+    g_askRightTramp  = reinterpret_cast<pmVoid_t>(install_detour(0x0031b610, (void*)&det_askRight, 5, pro5, 5));    // PlayerMenu::right
+    g_askToggleTramp = reinterpret_cast<pmVoid_t>(install_detour(0x0031d710, (void*)&det_askToggle, 5, pro5, 5));   // PlayerMenu::toggleMenu
+    g_askCancelTramp = reinterpret_cast<pmArg_t>(install_detour(0x0031c9c0, (void*)&det_askCancel, 6, pro6, 6));    // PlayerMenu::cancel(int)
+    g_askCycleTramp  = reinterpret_cast<pmArg_t>(install_detour(0x0031db10, (void*)&det_askCycle, 5, pro5, 5));     // PlayerMenu::cycleView(int)
+    g_askDrawTramp   = reinterpret_cast<pmDraw_t>(install_detour(0x00311240, (void*)&det_askDraw, 6, drawPro, 6)); // PlayerMenu::drawMenu(target)
+    logmsg("[ascetic] vow question hooks: left %s right %s toggle %s cancel %s cycle %s draw %s",
+           g_askLeftTramp ? "ok" : "FAILED", g_askRightTramp ? "ok" : "FAILED", g_askToggleTramp ? "ok" : "FAILED",
+           g_askCancelTramp ? "ok" : "FAILED", g_askCycleTramp ? "ok" : "FAILED", g_askDrawTramp ? "ok" : "FAILED");
+}
+
 static void __fastcall det_useItemAt(void* inv, void* edx, int x, int y, int useOnInventory, int noEffects) {
     uint8_t* v = static_cast<uint8_t*>(inv);
     const bool itemRules = g_ruleNoArmor || g_ruleNoWeapons || g_ruleNoBows || g_ruleNoBombs ||
@@ -10778,6 +11212,7 @@ static void __fastcall det_useItemAt(void* inv, void* edx, int x, int y, int use
             }
         }
     }
+    if (ascetic_holds(inv, x, y, useOnInventory, noEffects)) return;   // asked first (the Yes runs it)
     g_useItemAtTramp(inv, edx, x, y, useOnInventory, noEffects);
 }
 // No skill trees: PlayerMenu::attack spends a point when the player has one (`cmp dword [edi+0x7fc], 0`,
@@ -10892,7 +11327,14 @@ static bool __fastcall det_invPickUp(void* inv, void* edx, void* itemPtr, void* 
         release_shared_block(itemCtrl);   // the by-value shared_ptr is ours to release
         return false;
     }
-    return g_invPickUpTramp(inv, edx, itemPtr, itemCtrl, noEffects, showAnim, sx, sy);
+    const bool equip = sb_should_equip(inv, itemPtr);
+    if (equip && itemCtrl) InterlockedIncrement(reinterpret_cast<long*>(static_cast<uint8_t*>(itemCtrl) + 4));   // ours, for the equip
+    const bool ok = g_invPickUpTramp(inv, edx, itemPtr, itemCtrl, noEffects, showAnim, sx, sy);
+    if (equip) {
+        if (ok) sb_equip_after_pickup(inv, itemPtr, itemCtrl);
+        else release_shared_block(itemCtrl);
+    }
+    return ok;
 }
 static void install_challenge_rules() {
     const uint8_t useAtPro[] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
@@ -11417,6 +11859,7 @@ static bool install_hook() {
     g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (!g_base) return false;
     load_config();
+    synced_file_delete();   // left by a game that closed while in a host's lobby
 #ifdef VULTRA_VANILLA_PROBE
     {
         const uint8_t step_pro[] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
@@ -11665,6 +12108,7 @@ static bool install_hook() {
     install_challenges();  // the Challenges page in the pause menu
     install_challenge_tracking();   // the suicide mech hook (Special Drone Delivery)
     install_challenge_rules();      // the [challenges] restriction rules
+    install_ascetic_ask();          // Ascetic: Yes / No before worn gear breaks the vow
     // Random character skill-tree count: rewrite the hardcoded 4 in randomizeAffinities.
     apply_random_tree_count();
     // Companion hooks so random_tree_count == 0 yields truly zero trees (not the class defaults):

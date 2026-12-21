@@ -65,6 +65,11 @@ public class MainForm : Form
     readonly Dictionary<string, CheckBox> _randomBgChecks = new();
     CheckBox _debugCheck = null!;       // dev tools: enables F11 warp + reveals the target dropdown
     Label _cheatBanner = null!;         // above the footer: shown while a debug cheat (warp or start kit) is ticked
+    Label _syncBanner = null!;          // above the footer: shown while the game plays with a host's settings
+    bool _synced;                       // the UI shows the host's settings (vultra_synced.ini), not the ini
+    FileSystemWatcher? _syncWatch;      // the game folder's vultra_synced.ini
+    readonly System.Windows.Forms.Timer _syncDebounce = new() { Interval = 300 };   // after a change to that file
+    readonly System.Windows.Forms.Timer _syncGamePoll = new() { Interval = 2000 };  // while synced: the game closed?
     Label _warpLabel = null!;
     ComboBox _warpCombo = null!;        // F11 warp target floor (0..12)
     Action _layoutDebug = () => { };    // shows the warp row only while Debug is on, and moves the start kit up into it
@@ -77,7 +82,7 @@ public class MainForm : Form
     NumericUpDown _spawnSpreadNum = null!;  // +% per loop: spread more distinct enemies across the level
     NumericUpDown _spawnSpreadStartsNum = null!; // loop number the SPREAD increase begins at
     NumericUpDown _spawnSpreadMaxNum = null!;    // cap on the escalated spread (0 = no cap)
-    CheckBox _gentleShrineCheck = null!;         // breaking a Shackled / Scholar shrine costs 8 / 30 favor
+    CheckBox _gentleShrineCheck = null!;         // breaking a Shackled / Scholar shrine costs 8 / 6 favor
     NumericUpDown _stagesNum = null!;            // Difficulty: floors per act (1-10, vanilla 3)
     CheckBox _allEliteCheck = null!;             // Difficulty: every enemy is its elite version
     NumericUpDown _bossesNum = null!;            // Difficulty: bosses in each act's boss fight (1-10)
@@ -176,10 +181,11 @@ public class MainForm : Form
     // in a single top-down FlowLayoutPanel, which re-flows the ones below whenever one is toggled.
     void BuildUi()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Bg };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = Bg };
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));   // path
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));   // sections
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // debug cheats banner (no height while hidden)
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // host settings banner (no height while hidden)
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));  // footer
 
         // ---- game path row ----
@@ -800,6 +806,17 @@ public class MainForm : Form
         foreach (var c in cheatChecks) c.CheckedChanged += (_, _) => UpdateCheatBanner();
         UpdateCheatBanner();
 
+        // ---- host settings banner ----
+        // While the game is in a modded host's lobby it plays with the host's settings, and the sections
+        // show those (see ApplySyncState). Saving is off then, so the host's values never land in the ini.
+        _syncBanner = new Label {
+            Text = "Settings synced from host: these are the host's settings. Yours come back when you leave.",
+            AutoSize = true, Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 9f),
+            ForeColor = Color.FromArgb(0xD8, 0xF5, 0xE4), BackColor = Color.FromArgb(0x1F, 0x5C, 0x3D),
+            Padding = new Padding(0, 6, 0, 6), Margin = new Padding(18, 6, 18, 0), Visible = false };
+        root.Controls.Add(_syncBanner, 0, 3);
+
         // ---- footer ----
         var footer = new Panel { Dock = DockStyle.Fill };
         _btnSave      = MakeButton("Update Settings", 18, 12, 170);
@@ -816,7 +833,7 @@ public class MainForm : Form
         btnReset.Click      += (_, _) => ResetToDefaults();
         openFolder.Click    += (_, _) => { if (_inst != null) try { System.Diagnostics.Process.Start("explorer.exe", _inst.GameDir); } catch { } };
         footer.Controls.AddRange(new Control[] { _btnInstall, _btnSave, _btnUninstall, openFolder, btnReset, _dirtyLbl, _status });
-        root.Controls.Add(footer, 0, 3);
+        root.Controls.Add(footer, 0, 4);
 
         Controls.Add(root);
         StyleChecks(this);         // visible check boxes on the dark background
@@ -936,9 +953,64 @@ public class MainForm : Form
 
     void SetGame(string dir)
     {
-        _loading = true;
         _inst = new ModInstaller(dir);
         _pathBox.Text = dir;
+        WatchSyncFile(dir);
+        _synced = _inst.ReadFromSynced = _inst.HostSynced;
+        LoadFromIni();
+        ShowSyncState();
+    }
+
+    // The game writes vultra_synced.ini as it takes a host's settings and deletes it as it leaves the lobby.
+    // A change starts a short wait (the game writes the file one key at a time), then ApplySyncState.
+    void WatchSyncFile(string dir)
+    {
+        _syncWatch?.Dispose();
+        _syncWatch = null;
+        try
+        {
+            _syncWatch = new FileSystemWatcher(dir, "vultra_synced.ini") {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite, SynchronizingObject = this };
+            FileSystemEventHandler h = (_, _) => { _syncDebounce.Stop(); _syncDebounce.Start(); };
+            _syncWatch.Created += h; _syncWatch.Changed += h; _syncWatch.Deleted += h;
+            _syncWatch.Renamed += (_, _) => { _syncDebounce.Stop(); _syncDebounce.Start(); };
+            _syncWatch.EnableRaisingEvents = true;
+        }
+        catch { _syncWatch = null; }
+        if (_syncDebounce.Tag == null)
+        {
+            _syncDebounce.Tag = true;
+            _syncDebounce.Tick += (_, _) => { _syncDebounce.Stop(); ApplySyncState(); };
+            _syncGamePoll.Tick += (_, _) => { if (_inst != null && !ModInstaller.IsGameRunning) ApplySyncState(); };
+        }
+    }
+
+    // Show the host's settings while they apply, and the ini's again once they don't. A file the game is still
+    // writing can't be read yet: try again shortly.
+    void ApplySyncState()
+    {
+        if (_inst == null) return;
+        bool now = _inst.HostSynced;
+        if (!now && !_synced) return;
+        _synced = _inst.ReadFromSynced = now;
+        try { LoadFromIni(); }
+        catch (IOException) { _loading = false; _syncDebounce.Start(); return; }
+        ShowSyncState();
+    }
+
+    void ShowSyncState()
+    {
+        _syncBanner.Visible = _synced;
+        _syncGamePoll.Enabled = _synced;
+        RefreshButtons();
+        if (_synced) SetStatus("Playing with the host's settings. Saving is off until you leave their lobby.", Ok);
+    }
+
+    // Push the ini's values (or the host's, while synced) into the UI.
+    void LoadFromIni()
+    {
+        if (_inst == null) return;
+        _loading = true;
         var pool = _inst.ReadPool();
         foreach (var (k, cb) in _checks) cb.Checked = pool.TryGetValue(k, out var v) ? v : ((Spell)cb.Tag!).Default;
         // Wisp Curse selectable background is hidden and forced off; never restore it from the ini.
@@ -1048,8 +1120,8 @@ public class MainForm : Form
     void RefreshButtons()
     {
         bool has = _inst != null;
-        _btnInstall.Enabled = has;
-        _btnSave.Enabled = has && _inst!.IsInstalled;
+        _btnInstall.Enabled = has && !_synced;
+        _btnSave.Enabled = has && _inst!.IsInstalled && !_synced;
         _btnUninstall.Enabled = has && _inst!.IsInstalled;
     }
 

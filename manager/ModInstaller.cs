@@ -11,6 +11,14 @@ public class ModInstaller(string gameDir)
     string Real     => Path.Combine(GameDir, "openal32_real.dll");
     string Orig     => Path.Combine(GameDir, "openal32.orig.dll");
     string Ini      => Path.Combine(GameDir, "vultramod.ini");
+    /// <summary>vultra_synced.ini: written by the game while it plays with a host's settings (a client in a
+    /// modded host's lobby), gone once it leaves. Holds the settings in use, so the manager can show them.</summary>
+    public string Synced => Path.Combine(GameDir, "vultra_synced.ini");
+    /// <summary>True while the host's settings apply: the game runs and vultra_synced.ini is there.</summary>
+    public bool HostSynced => File.Exists(Synced) && IsGameRunning;
+    /// <summary>When set, every Read* reads vultra_synced.ini (while it exists) instead of vultramod.ini.</summary>
+    public bool ReadFromSynced { get; set; }
+    string ReadPath => ReadFromSynced && File.Exists(Synced) ? Synced : Ini;
 
     public bool IsInstalled => File.Exists(Real) && File.Exists(Orig);
     public static bool IsGameRunning => Process.GetProcessesByName("vagante").Length > 0;
@@ -51,9 +59,9 @@ public class ModInstaller(string gameDir)
     {
         var d = new Dictionary<string, bool>();
         foreach (var sp in Spells.All) d[sp.Key] = IniDocs.BoolValue(sp.Key, sp.Default);   // defaults from template
-        if (!File.Exists(Ini)) return d;
+        if (!File.Exists(ReadPath)) return d;
         bool inSection = false;
-        foreach (var raw in File.ReadAllLines(Ini))
+        foreach (var raw in File.ReadAllLines(ReadPath))
         {
             var line = raw.Trim();
             if (line.StartsWith('[')) { inSection = line.Equals($"[{Spells.IniSection}]", StringComparison.OrdinalIgnoreCase); continue; }
@@ -184,9 +192,9 @@ public class ModInstaller(string gameDir)
     public int ReadInt(string section, string key, int def)
     {
         def = IniDocs.IntValue(key, def);   // shipped default comes from the bundled template
-        if (!File.Exists(Ini)) return def;
+        if (!File.Exists(ReadPath)) return def;
         bool inSection = false;
-        foreach (var raw in File.ReadAllLines(Ini))
+        foreach (var raw in File.ReadAllLines(ReadPath))
         {
             var line = raw.Trim();
             if (line.StartsWith('[')) { inSection = line.Equals($"[{section}]", StringComparison.OrdinalIgnoreCase); continue; }
@@ -203,9 +211,9 @@ public class ModInstaller(string gameDir)
     double ReadDouble(string section, string key, double def)
     {
         def = IniDocs.DoubleValue(key, def);   // shipped default comes from the bundled template
-        if (!File.Exists(Ini)) return def;
+        if (!File.Exists(ReadPath)) return def;
         bool inSection = false;
-        foreach (var raw in File.ReadAllLines(Ini))
+        foreach (var raw in File.ReadAllLines(ReadPath))
         {
             var line = raw.Trim();
             if (line.StartsWith('[')) { inSection = line.Equals($"[{section}]", StringComparison.OrdinalIgnoreCase); continue; }
@@ -222,9 +230,9 @@ public class ModInstaller(string gameDir)
     public bool ReadBool(string section, string key)
     {
         bool def = IniDocs.BoolValue(key);   // shipped default comes from the bundled template
-        if (!File.Exists(Ini)) return def;
+        if (!File.Exists(ReadPath)) return def;
         bool inSection = false;
-        foreach (var raw in File.ReadAllLines(Ini))
+        foreach (var raw in File.ReadAllLines(ReadPath))
         {
             var line = raw.Trim();
             if (line.StartsWith('[')) { inSection = line.Equals($"[{section}]", StringComparison.OrdinalIgnoreCase); continue; }
