@@ -46,7 +46,25 @@ public class MainForm : Form
     // Looping carry-over toggles, by ini key ([loop] section).
     static readonly string[] LoopOptionKeys = { "loop_reset_shop", "loop_reset_shop_size", "loop_reset_shrines", "loop_keep_fairies", "loop_lose_gold" };
     readonly Dictionary<string, CheckBox> _loopOptChecks = new();
+    // Challenge restriction rules, by ini key ([challenges] section), in display order.
+    static readonly string[] ChallengeRuleKeys = {
+        "no_equip_equipment", "no_equip_items", "weapons_start_unequipped", "no_starting_items",
+        "no_potions", "no_spellbooks", "no_starting_spells", "no_scrolls", "no_skill_trees", "no_backgrounds", "no_bombs", "no_bows",
+        "no_keys", "no_food", "no_carrying", "no_fairy_pickup", "bombs_only_damage" };
+    readonly Dictionary<string, CheckBox> _challengeChecks = new();
+    // Random's background pool, by ini key ([random_backgrounds] section), in display order.
+    static readonly string[] RandomBgKeys = {
+        "rbg_none", "rbg_strong", "rbg_experienced", "rbg_bookworm", "rbg_survivor", "rbg_illiterate",
+        "rbg_raised_by_merchant", "rbg_wanted", "rbg_farsighted", "rbg_ascetic", "rbg_snake_eater", "rbg_nimble",
+        "rbg_demolitionist", "rbg_deaths_acolyte", "rbg_heirloom", "rbg_crossbow", "rbg_armored",
+        "rbg_will_of_the_elements", "rbg_flail_wielder", "rbg_potion_addict", "rbg_stoic", "rbg_tinkerer",
+        "rbg_boomerang", "rbg_mimic_whisperer", "rbg_bloody_adherent", "rbg_disciple_of_the_smith",
+        "rbg_disciple_of_the_scholar", "rbg_cursed_adherent", "rbg_acolyte_of_light", "rbg_acolyte_of_chaos",
+        "rbg_faithless_heathen", "rbg_well_read", "rbg_dasher",
+        "rbg_made_for_bloodshed", "rbg_more_experienced" };
+    readonly Dictionary<string, CheckBox> _randomBgChecks = new();
     CheckBox _debugCheck = null!;       // dev tools: enables F11 warp + reveals the target dropdown
+    Label _cheatBanner = null!;         // above the footer: shown while a debug cheat (warp or start kit) is ticked
     Label _warpLabel = null!;
     ComboBox _warpCombo = null!;        // F11 warp target floor (0..12)
     Action _layoutDebug = () => { };    // shows the warp row only while Debug is on, and moves the start kit up into it
@@ -65,11 +83,14 @@ public class MainForm : Form
     NumericUpDown _bossesNum = null!;            // Difficulty: bosses in each act's boss fight (1-10)
     CheckBox _cursedBombCheck = null!;           // each player spawns with a permanently-cursed bomb
     CheckBox _fixThorCheck = null!;              // Thor's Hammer: club tree + lightning on every hit
+    CheckBox _clearTileArtCheck = null!;         // Cosmetic: broken tiles take their back art with them
+    CheckBox _uniqueBooksCheck = null!;          // Cosmetic: every spell gets its own book art
     CheckBox _randWeaponCheck = null!;           // Random class: start weapon = first weapon skill tree
     CheckBox _randNoTreeCheck = null!;           // Random class with no weapon tree: default weapon (off = fists)
     CheckBox _randArcheryCheck = null!;          // Random class with Archery tree: also get a bow + 30 arrows
     CheckBox _randHealthCheck = null!;           // Random class: randomized max HP (60-100)
     CheckBox _randWoodsmanCheck = null!;         // Random class: Woodsman trees can be rolled
+    NumericUpDown _maxBgNum = null!;              // picks per character (0 = no limit, stock 1)
     NumericUpDown _randTreeCountNum = null!;      // Random class: how many skill trees to roll (0-16, stock 4)
     CheckBox _midgameSpecCheck = null!;          // Multiplayer: allow new joiners as spectators mid-game (startup)
     CheckBox _lobbyJoinableCheck = null!;        // Multiplayer: keep lobby advertised joinable mid-game (startup)
@@ -155,9 +176,10 @@ public class MainForm : Form
     // in a single top-down FlowLayoutPanel, which re-flows the ones below whenever one is toggled.
     void BuildUi()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Bg };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Bg };
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));   // path
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));   // sections
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // debug cheats banner (no height while hidden)
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));  // footer
 
         // ---- game path row ----
@@ -179,6 +201,7 @@ public class MainForm : Form
         {
             var s = new CollapsibleSection(title, Accent2, secW);
             flow.Controls.Add(s);
+            FoldMemory.Track(s);
             return s;
         }
 
@@ -576,6 +599,37 @@ public class MainForm : Form
                 Location = new Point(After(randTreeLbl), randTreeY) };
             Tip(_randTreeCountNum, randTreeTip);
             body.Controls.Add(_randTreeCountNum);
+
+            int maxBgY = randTreeY + rowH;
+            string maxBgTip = IniDocs.Desc("max_backgrounds");
+            var maxBgLbl = new Label { Text = IniDocs.Title("max_backgrounds"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, maxBgY + 4) };
+            Tip(maxBgLbl, maxBgTip);
+            body.Controls.Add(maxBgLbl);
+            _maxBgNum = new NumericUpDown {
+                Minimum = 0, Maximum = 255, Value = 1, Width = 64,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(maxBgLbl), maxBgY) };
+            Tip(_maxBgNum, maxBgTip);
+            body.Controls.Add(_maxBgNum);
+        }
+
+        // ===== RANDOM BACKGROUND POOL ===== (two columns, like the spell pool)
+        {
+            var body = Section("RANDOM BACKGROUND POOL  (LOCAL)").Body;
+            var intro = new Label { Text = "Each player chooses which backgrounds their Random characters can roll.", AutoSize = true,
+                ForeColor = Muted, Location = new Point(x0, 6) };
+            body.Controls.Add(intro);
+            int y0 = 32, colW = 300, rh = 28, rows = (RandomBgKeys.Length + 1) / 2;
+            for (int i = 0; i < RandomBgKeys.Length; i++)
+            {
+                var key = RandomBgKeys[i];
+                var cb = new CheckBox { Text = IniDocs.Title(key), AutoSize = true, ForeColor = Fg, FlatStyle = FlatStyle.Flat,
+                    Location = new Point(x0 + (i / rows) * colW, y0 + (i % rows) * rh), Checked = true };
+                Tip(cb, IniDocs.Desc(key));
+                body.Controls.Add(cb);
+                _randomBgChecks[key] = cb;
+            }
         }
 
         // ===== MULTIPLAYER ===== (HOST ONLY, except host_settings_sync which both need). The portal fixes
@@ -601,6 +655,21 @@ public class MainForm : Form
             body.Controls.Add(_hostSyncCheck);
         }
 
+        // ===== COSMETIC ===== (only changes what you see, each player's own choice)
+        {
+            var body = Section("COSMETIC").Body;
+            _clearTileArtCheck = new CheckBox {
+                Text = IniDocs.Title("clear_broken_tile_art"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, 6), FlatStyle = FlatStyle.Flat };
+            Tip(_clearTileArtCheck, IniDocs.Desc("clear_broken_tile_art"));
+            body.Controls.Add(_clearTileArtCheck);
+            _uniqueBooksCheck = new CheckBox {
+                Text = IniDocs.Title("unique_spell_books"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, 6 + rowH), FlatStyle = FlatStyle.Flat };
+            Tip(_uniqueBooksCheck, IniDocs.Desc("unique_spell_books"));
+            body.Controls.Add(_uniqueBooksCheck);
+        }
+
         // ===== MAGE =====
         {
             var body = Section("MAGE  (HOST OVERRIDES ALL MAGES)").Body;
@@ -619,6 +688,24 @@ public class MainForm : Form
                 Location = new Point(x0, 6 + rowH * 2), FlatStyle = FlatStyle.Flat };
             Tip(_mageKeepEnchCheck, IniDocs.Desc("keep_enchants_at_campfire"));
             body.Controls.Add(_mageKeepEnchCheck);
+        }
+
+        // ===== CHALLENGES ===== (restriction rules, two columns)
+        {
+            var body = Section("CHALLENGES").Body;
+            var intro = new Label { Text = "Restriction rules for challenge runs. Mix and match.", AutoSize = true,
+                ForeColor = Muted, Location = new Point(x0, 6) };
+            body.Controls.Add(intro);
+            int y0 = 32, colW = 300, rh = 28, rows = (ChallengeRuleKeys.Length + 1) / 2;
+            for (int i = 0; i < ChallengeRuleKeys.Length; i++)
+            {
+                var key = ChallengeRuleKeys[i];
+                var cb = new CheckBox { Text = IniDocs.Title(key), AutoSize = true, ForeColor = Fg, FlatStyle = FlatStyle.Flat,
+                    Location = new Point(x0 + (i / rows) * colW, y0 + (i % rows) * rh) };
+                Tip(cb, IniDocs.Desc(key));
+                body.Controls.Add(cb);
+                _challengeChecks[key] = cb;
+            }
         }
 
         // ===== DEBUG ===== (F11 warp enable + target dropdown, dropdown hidden until Debug is on)
@@ -698,6 +785,21 @@ public class MainForm : Form
 
         root.Controls.Add(flow, 0, 1);
 
+        // ---- debug cheats banner ----
+        // The F11 warp and the start kit disable challenges for the run (the game shows them, but doesn't
+        // record them), so say so while any of them is ticked.
+        _cheatBanner = new Label {
+            Text = "Debug cheats enabled: challenges are disabled", AutoSize = true, Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 9f),
+            ForeColor = Color.FromArgb(0xFF, 0xD8, 0xD0), BackColor = Color.FromArgb(0x7A, 0x24, 0x20),
+            Padding = new Padding(0, 6, 0, 6), Margin = new Padding(18, 6, 18, 0), Visible = false };
+        root.Controls.Add(_cheatBanner, 0, 2);
+        var cheatChecks = new List<CheckBox> { _debugCheck, _startPointsCheck, _startRegensCheck, _startBooksCheck, _cursedBombCheck };
+        cheatChecks.AddRange(_weaponKitChecks.Values);
+        void UpdateCheatBanner() => _cheatBanner.Visible = cheatChecks.Exists(c => c.Checked);
+        foreach (var c in cheatChecks) c.CheckedChanged += (_, _) => UpdateCheatBanner();
+        UpdateCheatBanner();
+
         // ---- footer ----
         var footer = new Panel { Dock = DockStyle.Fill };
         _btnSave      = MakeButton("Update Settings", 18, 12, 170);
@@ -714,7 +816,7 @@ public class MainForm : Form
         btnReset.Click      += (_, _) => ResetToDefaults();
         openFolder.Click    += (_, _) => { if (_inst != null) try { System.Diagnostics.Process.Start("explorer.exe", _inst.GameDir); } catch { } };
         footer.Controls.AddRange(new Control[] { _btnInstall, _btnSave, _btnUninstall, openFolder, btnReset, _dirtyLbl, _status });
-        root.Controls.Add(footer, 0, 2);
+        root.Controls.Add(footer, 0, 3);
 
         Controls.Add(root);
         StyleChecks(this);         // visible check boxes on the dark background
@@ -732,6 +834,8 @@ public class MainForm : Form
         _startDiffNum.Value = ClampNum(IniDocs.IntValue("start_difficulty", 2), _startDiffNum);
         _loopStartCombo.SelectedIndex = Math.Clamp(IniDocs.IntValue("loop_start_floor", 0), 0, _loopStartCombo.Items.Count - 1);
         foreach (var (k, cb) in _loopOptChecks) cb.Checked = IniDocs.BoolValue(k);
+        foreach (var (k, cb) in _challengeChecks) cb.Checked = IniDocs.BoolValue(k);
+        foreach (var (k, cb) in _randomBgChecks) cb.Checked = IniDocs.BoolValue(k, true);
         _spawnSpreadStartsNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_starts_at", 3), _spawnSpreadStartsNum);
         _spawnSpreadNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_pct", 0), _spawnSpreadNum);
         _spawnSpreadMaxNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_max_pct", 0), _spawnSpreadMaxNum);
@@ -748,6 +852,8 @@ public class MainForm : Form
         _fairyHealNum.Value = ClampNum(IniDocs.IntValue("fairy_heal", 5), _fairyHealNum);
         _cursedBombCheck.Checked = IniDocs.BoolValue("god_cursed_bomb");
         _fixThorCheck.Checked = IniDocs.BoolValue("fix_thor_hammer", true);
+        _clearTileArtCheck.Checked = IniDocs.BoolValue("clear_broken_tile_art");
+        _uniqueBooksCheck.Checked = IniDocs.BoolValue("unique_spell_books", true);
         _gentleShrineCheck.Checked = IniDocs.BoolValue("gentle_shrine_break");
         _stagesNum.Value = ClampNum(IniDocs.IntValue("stages_per_act", 3), _stagesNum);
         _allEliteCheck.Checked = IniDocs.BoolValue("all_elite_enemies");
@@ -759,6 +865,7 @@ public class MainForm : Form
         _randHealthCheck.Checked = IniDocs.BoolValue("random_health");
         _randWoodsmanCheck.Checked = IniDocs.BoolValue("random_woodsman_trees");
         _randTreeCountNum.Value = ClampNum(IniDocs.IntValue("random_tree_count", 4), _randTreeCountNum);
+        _maxBgNum.Value = ClampNum(IniDocs.IntValue("max_backgrounds", 1), _maxBgNum);
         _midgameSpecCheck.Checked = IniDocs.BoolValue("allow_midgame_spectators");
         _lobbyJoinableCheck.Checked = IniDocs.BoolValue("keep_lobby_joinable");
         _hostSyncCheck.Checked = IniDocs.BoolValue("host_settings_sync", true);
@@ -850,6 +957,8 @@ public class MainForm : Form
         _mageKeepEnchCheck.Checked = _inst.ReadMageKeepEnchants();
         _loopStartCombo.SelectedIndex = Math.Clamp(_inst.ReadLoopStartFloor(), 0, _loopStartCombo.Items.Count - 1);
         foreach (var (k, cb) in _loopOptChecks) cb.Checked = _inst.ReadLoopOption(k);
+        foreach (var (k, cb) in _challengeChecks) cb.Checked = _inst.ReadBool("challenges", k);
+        foreach (var (k, cb) in _randomBgChecks) cb.Checked = _inst.ReadBool("random_backgrounds", k);
         _scalingStartsNum.Value = Math.Clamp(_inst.ReadScalingStartsAt(), (int)_scalingStartsNum.Minimum, (int)_scalingStartsNum.Maximum);
         _harderByNum.Value = (decimal)Math.Clamp(_inst.ReadHarderByPct(), (double)_harderByNum.Minimum, (double)_harderByNum.Maximum);
         _spawnStartsNum.Value = Math.Clamp(_inst.ReadSpawnIncreaseStartsAt(), (int)_spawnStartsNum.Minimum, (int)_spawnStartsNum.Maximum);
@@ -860,6 +969,8 @@ public class MainForm : Form
         _spawnSpreadMaxNum.Value = Math.Clamp(_inst.ReadSpawnSpreadMaxPct(), (int)_spawnSpreadMaxNum.Minimum, (int)_spawnSpreadMaxNum.Maximum);
         _cursedBombCheck.Checked = _inst.ReadCursedBomb();
         _fixThorCheck.Checked = _inst.ReadFixThorHammer();
+        _clearTileArtCheck.Checked = _inst.ReadBool("cosmetic", "clear_broken_tile_art");
+        _uniqueBooksCheck.Checked = _inst.ReadBool("cosmetic", "unique_spell_books");
         _gentleShrineCheck.Checked = _inst.ReadGentleShrineBreak();
         _stagesNum.Value = ClampNum(_inst.ReadInt("difficulty", "stages_per_act", 3), _stagesNum);
         _allEliteCheck.Checked = _inst.ReadBool("difficulty", "all_elite_enemies");
@@ -870,6 +981,7 @@ public class MainForm : Form
         _randHealthCheck.Checked = _inst.ReadRandomHealth();
         _randWoodsmanCheck.Checked = _inst.ReadRandomWoodsmanTrees();
         _randTreeCountNum.Value = Math.Clamp(_inst.ReadRandomTreeCount(), (int)_randTreeCountNum.Minimum, (int)_randTreeCountNum.Maximum);
+        _maxBgNum.Value = ClampNum(_inst.ReadInt("backgrounds", "max_backgrounds", 1), _maxBgNum);
         _midgameSpecCheck.Checked = _inst.ReadAllowMidgameSpectators();
         _lobbyJoinableCheck.Checked = _inst.ReadKeepLobbyJoinable();
         _hostSyncCheck.Checked = _inst.ReadHostSettingsSync();
@@ -985,10 +1097,29 @@ public class MainForm : Form
             switch (c)
             {
                 case CheckBox cb:      cb.CheckedChanged      += (_, _) => OnUiChanged(); break;
-                case NumericUpDown n:  n.ValueChanged         += (_, _) => OnUiChanged(); break;
+                case NumericUpDown n:
+                    n.ValueChanged += (_, _) => OnUiChanged();
+                    n.MouseWheel   += (_, e) => ScrollInsteadOfSpin(n, e);
+                    break;
                 case ComboBox cmb:     cmb.SelectedIndexChanged += (_, _) => OnUiChanged(); break;
             }
             if (c.HasChildren) WireDirtyTracking(c);
+        }
+    }
+
+    // The wheel never changes a number box. It scrolls the page under it instead,
+    // so scrolling down the list doesn't edit whatever box passes under the cursor.
+    static void ScrollInsteadOfSpin(NumericUpDown n, MouseEventArgs e)
+    {
+        if (e is HandledMouseEventArgs h) h.Handled = true;
+        for (Control? p = n.Parent; p != null; p = p.Parent)
+        {
+            if (p is ScrollableControl sc && sc.AutoScroll && sc.VerticalScroll.Visible)
+            {
+                var pos = sc.AutoScrollPosition;   // negative offsets
+                sc.AutoScrollPosition = new Point(-pos.X, Math.Max(0, -pos.Y - e.Delta));
+                break;
+            }
         }
     }
 
@@ -1040,13 +1171,18 @@ public class MainForm : Form
     {
         var d = DebugKitValues();
         foreach (var (k, cb) in _loopOptChecks) d[k] = cb.Checked ? "1" : "0";
+        foreach (var (k, cb) in _challengeChecks) d[k] = cb.Checked ? "1" : "0";
+        foreach (var (k, cb) in _randomBgChecks) d[k] = cb.Checked ? "1" : "0";
         d["gentle_shrine_break"] = _gentleShrineCheck.Checked ? "1" : "0";
         d["stages_per_act"] = ((int)_stagesNum.Value).ToString();
         d["all_elite_enemies"] = _allEliteCheck.Checked ? "1" : "0";
         d["bosses_per_act"] = ((int)_bossesNum.Value).ToString();
         d["keep_enchants_at_campfire"] = _mageKeepEnchCheck.Checked ? "1" : "0";
         d["fix_thor_hammer"] = _fixThorCheck.Checked ? "1" : "0";
+        d["clear_broken_tile_art"] = _clearTileArtCheck.Checked ? "1" : "0";
+        d["unique_spell_books"] = _uniqueBooksCheck.Checked ? "1" : "0";
         d["wisp_damage"] = ((int)_wispDamageNum.Value).ToString();
+        d["max_backgrounds"] = ((int)_maxBgNum.Value).ToString();
         d["wisp_damage_per_loop"] = ((int)_wispDamagePerLoopNum.Value).ToString();
         return d;
     }
