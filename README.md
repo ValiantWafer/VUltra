@@ -62,18 +62,6 @@ Steam) puts the original files back.
 Online, every player needs the same version installed, and the host's settings apply to
 everyone, so it doesn't give anyone an edge over unmodded players.
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-Releases are built from this repository by GitHub Actions and signed only after a manual approval.
-
-- Committers and reviewers: [ValiantWafer](https://github.com/ValiantWafer)
-- Approvers: [ValiantWafer](https://github.com/ValiantWafer)
-
-Privacy: this program will not transfer any information to other networked systems unless
-specifically requested by the user or the person installing or operating it. (Online play
-goes through the game's own multiplayer.)
 
 ## License
 
