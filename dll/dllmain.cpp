@@ -4788,15 +4788,15 @@ static const ChallengeDef g_challenges[] = {
       "In hard mode, bring 4 chickens to Lost Adventurer Phase 2, all there at once (The final area, all orbs). Requires 4 people." },
     // V Ultra's own (g_chalRules' CW_META, completed by chal_won and the blood count)
     { "woodsman_win", "Lumberjack", nullptr, CP_BOTH,
-      "Win the game on normal mode with a Woodsman on the team.", CS_WOODSMAN },
+      "Win the game on normal mode as a Woodsman. In co-op, only Woodsman players get this, not the whole team.", CS_WOODSMAN },
     { "woodsman_hard", "Master Lumberjack", nullptr, CP_BOTH,
-      "In hard mode, beat Lost Adventurer Phase 2 with a Woodsman on the team (The final area, all orbs).", CS_WOODSMAN },
+      "In hard mode, beat Lost Adventurer Phase 2 as a Woodsman (The final area, all orbs). In co-op, only Woodsman players get this, not the whole team.", CS_WOODSMAN },
     { "wisp_hard", "Will-o'-the-Wisp", nullptr, CP_BOTH,
       "In hard mode with the Wisp Curse on at 5000 or more damage, beat Lost Adventurer Phase 2 (The final area, all orbs).", CS_WISP },
     { "loop_hard", "Full Circle", nullptr, CP_BOTH,
       "In hard mode with looping on, beat Lost Adventurer Phase 2 twice in one run (The final area, all orbs).", CS_LOOP },
     { "bloody_20", "Blood Donor", nullptr, CP_BOTH,
-      "Get 20 rewards from The Bloody in one run, all with one character. Only the player who does it completes it.", CS_MODDED },
+      "Get 20 rewards from The Bloody in one run, all with one character. In co-op, only the player who does it gets this, not the whole team.", CS_MODDED },
     // Winning with a restriction rule on, in the order of their ChalSets (chal_won)
     { "rule_no_armor", "Birthday Suit", nullptr, CP_BOTH,
       "Win the game with the No Armor rule on. Nobody can wear armor, helmets, rings or other gear.", CS_NO_ARMOR },
@@ -5993,14 +5993,23 @@ static int  g_finalPhase = 0;            // his fight at the last look: 0 not st
 static bool g_finalHard = false;         // on that level: hard mode
 static int  g_chalHardWins = 0;          // times his phase 2 was beaten on hard this run
 static bool chal_rule_on(int set);       // (Challenge rules, below)
+// The player this game last sent to the server: its own (body_send_skill notes it, det_stopBearStomp uses it too).
+static const uint8_t* volatile g_bodyOwnSent = nullptr;
+// One of this game's own characters (of g_ge's): every one offline (+0xa2 clear), and in co-op the one it sends to the
+// server, as all the copies in g_ge only show things there (+0xa2), its own too.
+static bool chal_own_player(const uint8_t* p) { return !p[0xa2] || p == g_bodyOwnSent; }
 static void chal_won(bool phase2) {
-    bool woods = false;
+    bool woods = false; int own = 0;   // a teammate's Woodsman doesn't count
     uint8_t* g = reinterpret_cast<uint8_t*>(g_ge);
     uint8_t** pb = *reinterpret_cast<uint8_t***>(g + OFF_GE_PLAYERS_BEGIN), **pe = *reinterpret_cast<uint8_t***>(g + OFF_GE_PLAYERS_END);
-    for (uint8_t** it = pb; pb && it < pe; it += 2) if (it[0] && *reinterpret_cast<int*>(it[0] + 0x34c) == CLASS_WOODSMAN) woods = true;
+    for (uint8_t** it = pb; pb && it < pe; it += 2) {
+        if (!it[0] || !chal_own_player(it[0])) continue;
+        own++;
+        if (*reinterpret_cast<int*>(it[0] + 0x34c) == CLASS_WOODSMAN) woods = true;
+    }
     const bool hard = g_finalHard;
     if (phase2 && hard) g_chalHardWins++;
-    logmsg("[chal] the Lost Adventurer beaten: phase %d, %s, Woodsman %d, phase 2 wins on hard this run %d", phase2 ? 2 : 1, hard ? "hard" : "normal", woods ? 1 : 0, g_chalHardWins);
+    logmsg("[chal] the Lost Adventurer beaten: phase %d, %s, own characters %d, own Woodsman %d, phase 2 wins on hard this run %d", phase2 ? 2 : 1, hard ? "hard" : "normal", own, woods ? 1 : 0, g_chalHardWins);
     char path[MAX_PATH]; host_dir_file("vultra_challenges.ini", path);
     if (woods && !hard) chal_complete(CHAL_WOODS_WIN, path, 0);
     for (int k = 0; k < N_CS_RULES; k++) {   // any win with a restriction rule on. A rule that isn't on: nothing to show
@@ -6024,7 +6033,7 @@ static void chal_blood_reset(const void* player) {   // null: everyone's (a new 
     for (auto& b : g_blood) if (!player || b.player == player) b = {};
 }
 static void chal_blood_used(const uint8_t* player, const uint8_t* shrine) {
-    if (!g_ge || player[0xa2]) return;   // another player's character
+    if (!g_ge || !chal_own_player(player)) return;   // another player's character
     if (*reinterpret_cast<void* const*>(shrine + OFF_ENT_LEVEL) != *reinterpret_cast<void**>(static_cast<uint8_t*>(g_ge) + OFF_GE_LEVEL)) return;
     int k = 0;
     while (k < 4 && g_blood[k].player != player) k++;
@@ -8936,8 +8945,6 @@ static void body_sync_note(const uint8_t* p, bool on) {
     if (s->on != on) logmsg("[brutalist] body sync: player %p %s", p, on ? "stomping/rising" : "done");
     s->on = on; s->at = GetTickCount();
 }
-// The player this game last sent to the server: its own (det_stopBearStomp uses it).
-static const uint8_t* volatile g_bodyOwnSent = nullptr;
 // serializeClientSide at 0x2ebc22: `push dword ptr [edi+0x8a0]` (edi = the player) becomes a call here, which
 // leaves the index on the stack in its place, with bit 30 flipped while stomping or rising.
 __declspec(naked) static void body_send_skill() {

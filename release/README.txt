@@ -39,20 +39,27 @@ A Steam update or a file verify turns the mod off. Just click Install again.
 
 Challenges
 - 15 new challenges made for the mod:
-  - Lumberjack: win on normal with a Woodsman on the team
-  - Master Lumberjack: beat Lost Adventurer Phase 2 on hard with a Woodsman
-    on the team
+  - Lumberjack: win on normal with a Woodsman. Only the player gets it, not the
+    whole team.
+  - Master Lumberjack: beat Lost Adventurer Phase 2 on hard with a Woodsman.
+    Only the player gets it, not the whole team.
   - Will-o'-the-Wisp: beat Phase 2 on hard with the Wisp Curse at 5000 or more
     damage
   - Full Circle: beat Phase 2 on hard twice in one run by looping
-  - Blood Donor: get 20 rewards from The Bloody in one run on one character
-  - Ten for winning the game in any mode with challenge rules on: Birthday Suit
-    (no armor), Unarmed and Dangerous (no weapons), Up Close and Personal (no
-    bows or bombs), Cold Turkey (no potions or scrolls), Disenchanted (no spell
-    books or starting spells), Deforestation (no skill trees), Nobody Special
-    (no backgrounds), Locked Out (no keys), Look, Don't Touch (no picking up
-    chickens, rats, eyebats, boxes or fairies) and Have a Blast (only bombs do
-    damage, with unlimited bombs)
+  - Blood Donor: get 20 rewards from The Bloody in one run on one character.
+    Only the player gets it, not the whole team.
+  - Ten for winning the game in any mode with challenge rules on:
+    - Birthday Suit (no armor)
+    - Unarmed and Dangerous (no weapons)
+    - Up Close and Personal (no bows or bombs)
+    - Cold Turkey (no potions or scrolls)
+    - Disenchanted (no spell books or starting spells)
+    - Deforestation (no skill trees)
+    - Nobody Special (no backgrounds)
+    - Locked Out (no keys)
+    - Look, Don't Touch (no picking up chickens, rats, eyebats, boxes or
+      fairies)
+    - Have a Blast (only bombs do damage, with unlimited bombs)
 - You can do several of the rule challenges in one run by turning on more of the
   rules. The rules have to be on from the start of the run, before you make your
   character. In a Steam lobby everyone needs the mod.
@@ -78,7 +85,7 @@ New elites
 - Elite Mechanical Spider: blue, 3x health, jumps more often and faster, and
   climbs walls twice as fast.
 - Both can show up as random elites in hard mode, and with "All enemies are
-  elite". You can turn off the random ones with the new "Flame Tortoise and
+  elite" mode. You can turn off the random ones with the new "Flame Tortoise and
   Mechanical Spider can be elite" setting.
 
 Settings
@@ -88,11 +95,9 @@ Settings
 - New settings to turn off the Woodsman and each of the four new backgrounds.
 
 Playing with a host who doesn't have the mod
-- Every mod setting except the two cosmetic ones now turns off while you're in
-  their lobby, and comes back when you leave. The manager shows a banner.
-- The Woodsman is hidden from the class list, and Random characters no longer
-  get Woodsman skill trees, which could crash the host.
-- Having looping on no longer skips the ending.
+- The game automatically detects if you join a host that doesn't have the mod and
+  shuts off everything except cosmetics, so there is no need to uninstall it when
+  joining other public lobbies.
 
 Changes
 - Scavenger 1: If you learn it at a campfire, sit down again to get its healing
