@@ -16,6 +16,18 @@ public class ModInstaller(string gameDir)
     public string Synced => Path.Combine(GameDir, "vultra_synced.ini");
     /// <summary>True while the host's settings apply: the game runs and vultra_synced.ini is there.</summary>
     public bool HostSynced => File.Exists(Synced) && IsGameRunning;
+    /// <summary>In vultra_synced.ini: the host has no mod, so the game runs with everything but the cosmetics off.</summary>
+    public bool HostWithoutMod => ReadFromSynced && ReadInt("host", "host_without_mod", 0) != 0;
+    /// <summary>vultra_your_settings.ini: the player's own vultramod.ini, put aside by the game's Challenges page while
+    /// the settings the challenges need are in use. Gone once they are returned, here or in the game.</summary>
+    string YourSettings => Path.Combine(GameDir, "vultra_your_settings.ini");
+    public bool ChallengeSettingsOn => File.Exists(YourSettings);
+    /// <summary>Puts the player's own settings back. A running game picks them up at once.</summary>
+    public void ReturnYourSettings() => File.Move(YourSettings, Ini, overwrite: true);
+    /// <summary>Deletes the player's own settings that were put aside. The ones in use stay.</summary>
+    public void KeepCurrentSettings() => File.Delete(YourSettings);
+    /// <summary>When vultramod.ini was last written, to tell the game's changes from our own.</summary>
+    public DateTime IniStamp => File.GetLastWriteTimeUtc(Ini);
     /// <summary>When set, every Read* reads vultra_synced.ini (while it exists) instead of vultramod.ini.</summary>
     public bool ReadFromSynced { get; set; }
     string ReadPath => ReadFromSynced && File.Exists(Synced) ? Synced : Ini;

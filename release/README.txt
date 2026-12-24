@@ -1,5 +1,5 @@
 ===============================================================================
-  V Ultra  -  v1.6.1
+  V Ultra  -  v1.6.2
   A mod for Vagante
 ===============================================================================
 
@@ -34,33 +34,69 @@ in your Steam Library, right-click Vagante > Properties > Installed Files >
 A Steam update or a file verify turns the mod off. Just click Install again.
 
 -------------------------------------------------------------------------------
-  WHAT'S NEW IN v1.6.1
+  WHAT'S NEW IN v1.6.2
 -------------------------------------------------------------------------------
 
-- Backgrounds: Fixed co-op players sometimes keeping the starting stats of a
-  previous background roll (for example, rerolling away from Faithless Heathen
-  but keeping its low Luck).
-- Backgrounds: Ascetics now get a Yes / No prompt before equipping gear that
-  would break their vow.
-- Host settings sync: Players on any 1.6.x version can now sync settings with
-  each other. Before, the versions had to match exactly.
-- Host settings sync: While you're in a host's lobby, the manager shows the
-  host's settings with a "Settings synced from host" banner. Saving is paused
-  until you leave.
-- Bomber: Small bombs from your kills can be picked up just by walking over
-  them.
-- Bomber: At level 4, bombs from your kills go straight into your bag.
-- Bomber: At level 2, Bosses will always drop a regular bomb when you kill them
-  with a bomb.
-- Bomber: Small bombs thrown from the bow slot return to it when you pick them
-  back up.
-- Brutalist party: The shadow's bombs no longer knock players around or push
-  bombs. They still deal damage and set off other bombs.
-- Forgiving shrines setting change: Breaking the Scholar's shrine now costs 6
-  favor instead of 30. Meaning its only 4 books back in to make it give a book
-  again, instead of 11.
-- Visuals: New colours for the Magic Missile spell book to match the spell
-  color better.
+Challenges
+- 15 new challenges made for the mod:
+  - Lumberjack: win on normal with a Woodsman on the team
+  - Master Lumberjack: beat Lost Adventurer Phase 2 on hard with a Woodsman
+    on the team
+  - Will-o'-the-Wisp: beat Phase 2 on hard with the Wisp Curse at 5000 or more
+    damage
+  - Full Circle: beat Phase 2 on hard twice in one run by looping
+  - Blood Donor: get 20 rewards from The Bloody in one run on one character
+  - Ten for winning the game in any mode with challenge rules on: Birthday Suit
+    (no armor), Unarmed and Dangerous (no weapons), Up Close and Personal (no
+    bows or bombs), Cold Turkey (no potions or scrolls), Disenchanted (no spell
+    books or starting spells), Deforestation (no skill trees), Nobody Special
+    (no backgrounds), Locked Out (no keys), Look, Don't Touch (no picking up
+    chickens, rats, eyebats, boxes or fairies) and Have a Blast (only bombs do
+    damage, with unlimited bombs)
+- You can do several of the rule challenges in one run by turning on more of the
+  rules. The rules have to be on from the start of the run, before you make your
+  character. In a Steam lobby everyone needs the mod.
+- The community challenges now need the normal game's settings (no Woodsman, new
+  backgrounds, looping and so on). A run without them still pops up the
+  challenge, in red, but doesn't record it. Challenges you already completed
+  stay completed.
+- The new challenges allow the Woodsman, the four new backgrounds, the Thor's
+  Hammer fix and the new elites. Other gameplay settings still have to be the
+  normal game's, apart from the ones the challenge is about.
+- Each challenge shows if your settings are right for it, and has a "Use Required
+  Settings" button that switches to them. "Return Your Settings" puts your own
+  back, in the game or in the manager.
+- New "Hide Vanilla" and "Hide Modded" checkboxes on the Challenges page.
+- The challenge popup now shows every time you do a challenge, even if you
+  already completed it.
+- The Challenges page's scroll bar now ends at the last challenge.
+- Fixed "Only bombs do damage to enemies" letting other hits still do 1 damage.
+
+New elites
+- Elite Flame Tortoise: blue, 3x health, 1.5x damage, and its fire also goes up
+  and down.
+- Elite Mechanical Spider: blue, 3x health, jumps more often and faster, and
+  climbs walls twice as fast.
+- Both can show up as random elites in hard mode, and with "All enemies are
+  elite". You can turn off the random ones with the new "Flame Tortoise and
+  Mechanical Spider can be elite" setting.
+
+Settings
+- New "Keys per level" setting (0 to 10, default 1): how many treasure keys a
+  level's bosses drop in all. With several bosses, the last ones to die drop the
+  most. Before, every extra boss dropped its own key.
+- New settings to turn off the Woodsman and each of the four new backgrounds.
+
+Playing with a host who doesn't have the mod
+- Every mod setting except the two cosmetic ones now turns off while you're in
+  their lobby, and comes back when you leave. The manager shows a banner.
+- The Woodsman is hidden from the class list, and Random characters no longer
+  get Woodsman skill trees, which could crash the host.
+- Having looping on no longer skips the ending.
+
+Changes
+- Scavenger 1: If you learn it at a campfire, sit down again to get its healing
+  right there. Once per campfire.
 
 Older release notes: https://github.com/ValiantWafer/VUltra/releases
 

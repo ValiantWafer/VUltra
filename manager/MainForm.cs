@@ -66,6 +66,11 @@ public class MainForm : Form
     CheckBox _debugCheck = null!;       // dev tools: enables F11 warp + reveals the target dropdown
     Label _cheatBanner = null!;         // above the footer: shown while a debug cheat (warp or start kit) is ticked
     Label _syncBanner = null!;          // above the footer: shown while the game plays with a host's settings
+    const string SyncBannerText = "Settings synced from host: these are the host's settings. Yours come back when you leave.";
+    const string NoModBannerText = "Host does not have mod, all mod features are turned off except cosmetics";
+    TableLayoutPanel _chalBanner = null!;   // above the footer: shown while the challenges' settings are in use
+    bool _chalOn;                       // the banner's state: the player's own settings are put aside
+    DateTime _iniStamp;                 // vultramod.ini's write time when the UI last matched it
     bool _synced;                       // the UI shows the host's settings (vultra_synced.ini), not the ini
     FileSystemWatcher? _syncWatch;      // the game folder's vultra_synced.ini
     readonly System.Windows.Forms.Timer _syncDebounce = new() { Interval = 300 };   // after a change to that file
@@ -85,8 +90,15 @@ public class MainForm : Form
     CheckBox _gentleShrineCheck = null!;         // breaking a Shackled / Scholar shrine costs 8 / 6 favor
     NumericUpDown _stagesNum = null!;            // Difficulty: floors per act (1-10, vanilla 3)
     CheckBox _allEliteCheck = null!;             // Difficulty: every enemy is its elite version
+    CheckBox _newElitesCheck = null!;            // Difficulty: Flame Tortoise and Mechanical Spider join the random elites
     NumericUpDown _bossesNum = null!;            // Difficulty: bosses in each act's boss fight (1-10)
+    NumericUpDown _keysNum = null!;              // Difficulty: treasure keys a boss level's bosses drop in all (0-10)
     CheckBox _cursedBombCheck = null!;           // each player spawns with a permanently-cursed bomb
+    // The mod's own class and backgrounds, by ini key and section, in display order.
+    static readonly (string Section, string Key)[] ModContentKeys = {
+        ("player", "woodsman_class"), ("backgrounds", "bg_well_read"), ("backgrounds", "bg_dasher"),
+        ("backgrounds", "bg_made_for_bloodshed"), ("backgrounds", "bg_more_experienced") };
+    readonly Dictionary<string, CheckBox> _modContentChecks = new();
     CheckBox _fixThorCheck = null!;              // Thor's Hammer: club tree + lightning on every hit
     CheckBox _clearTileArtCheck = null!;         // Cosmetic: broken tiles take their back art with them
     CheckBox _uniqueBooksCheck = null!;          // Cosmetic: every spell gets its own book art
@@ -181,11 +193,12 @@ public class MainForm : Form
     // in a single top-down FlowLayoutPanel, which re-flows the ones below whenever one is toggled.
     void BuildUi()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = Bg };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = Bg };
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));   // path
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));   // sections
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // debug cheats banner (no height while hidden)
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // host settings banner (no height while hidden)
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // challenge settings banner (no height while hidden)
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));  // footer
 
         // ---- game path row ----
@@ -520,7 +533,14 @@ public class MainForm : Form
             Tip(_allEliteCheck, IniDocs.Desc("all_elite_enemies"));
             body.Controls.Add(_allEliteCheck);
 
-            int bossesY = eliteY + rowH;
+            int newElitesY = eliteY + rowH;
+            _newElitesCheck = new CheckBox {
+                Text = IniDocs.Title("new_elites"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, newElitesY), FlatStyle = FlatStyle.Flat };
+            Tip(_newElitesCheck, IniDocs.Desc("new_elites"));
+            body.Controls.Add(_newElitesCheck);
+
+            int bossesY = newElitesY + rowH;
             string bossesTip = IniDocs.Desc("bosses_per_act");
             var bossesLbl = new Label { Text = IniDocs.Title("bosses_per_act"), AutoSize = true, ForeColor = Fg,
                 Location = new Point(x0, bossesY + 4) };
@@ -532,6 +552,19 @@ public class MainForm : Form
                 Location = new Point(After(bossesLbl), bossesY) };
             Tip(_bossesNum, bossesTip);
             body.Controls.Add(_bossesNum);
+
+            int keysY = bossesY + rowH;
+            string keysTip = IniDocs.Desc("keys_per_level");
+            var keysLbl = new Label { Text = IniDocs.Title("keys_per_level"), AutoSize = true, ForeColor = Fg,
+                Location = new Point(x0, keysY + 4) };
+            Tip(keysLbl, keysTip);
+            body.Controls.Add(keysLbl);
+            _keysNum = new NumericUpDown {
+                Minimum = 0, Maximum = 10, Value = 1, Width = 56,
+                BackColor = Panel, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(After(keysLbl), keysY) };
+            Tip(_keysNum, keysTip);
+            body.Controls.Add(_keysNum);
         }
 
         // ===== GAME MODE ===== (everything that is not looping or difficulty)
@@ -618,6 +651,17 @@ public class MainForm : Form
                 Location = new Point(After(maxBgLbl), maxBgY) };
             Tip(_maxBgNum, maxBgTip);
             body.Controls.Add(_maxBgNum);
+
+            int modContentY = maxBgY + rowH;
+            foreach (var (_, key) in ModContentKeys)
+            {
+                var cb = new CheckBox { Text = IniDocs.Title(key), AutoSize = true, ForeColor = Fg,
+                    Location = new Point(x0, modContentY), FlatStyle = FlatStyle.Flat };
+                Tip(cb, IniDocs.Desc(key));
+                body.Controls.Add(cb);
+                _modContentChecks[key] = cb;
+                modContentY += rowH;
+            }
         }
 
         // ===== RANDOM BACKGROUND POOL ===== (two columns, like the spell pool)
@@ -792,7 +836,7 @@ public class MainForm : Form
         root.Controls.Add(flow, 0, 1);
 
         // ---- debug cheats banner ----
-        // The F11 warp and the start kit disable challenges for the run (the game shows them, but doesn't
+        // The F11 warp, the start kit and the lobby Random roll message disable challenges for the run (the game shows them, but doesn't
         // record them), so say so while any of them is ticked.
         _cheatBanner = new Label {
             Text = "Debug cheats enabled: challenges are disabled", AutoSize = true, Dock = DockStyle.Fill,
@@ -800,22 +844,50 @@ public class MainForm : Form
             ForeColor = Color.FromArgb(0xFF, 0xD8, 0xD0), BackColor = Color.FromArgb(0x7A, 0x24, 0x20),
             Padding = new Padding(0, 6, 0, 6), Margin = new Padding(18, 6, 18, 0), Visible = false };
         root.Controls.Add(_cheatBanner, 0, 2);
-        var cheatChecks = new List<CheckBox> { _debugCheck, _startPointsCheck, _startRegensCheck, _startBooksCheck, _cursedBombCheck };
+        var cheatChecks = new List<CheckBox> { _debugCheck, _startPointsCheck, _startRegensCheck, _startBooksCheck, _cursedBombCheck, _sayRollCheck };
         cheatChecks.AddRange(_weaponKitChecks.Values);
-        void UpdateCheatBanner() => _cheatBanner.Visible = cheatChecks.Exists(c => c.Checked);
+        // The unlimited bombs are part of the Have a Blast challenge, so with only bombs doing damage they're no cheat.
+        var bombsOnly = _challengeChecks["bombs_only_damage"];
+        void UpdateCheatBanner() => _cheatBanner.Visible = cheatChecks.Exists(c => c.Checked && !(c == _cursedBombCheck && bombsOnly.Checked));
+        bombsOnly.CheckedChanged += (_, _) => UpdateCheatBanner();
         foreach (var c in cheatChecks) c.CheckedChanged += (_, _) => UpdateCheatBanner();
         UpdateCheatBanner();
 
         // ---- host settings banner ----
         // While the game is in a modded host's lobby it plays with the host's settings, and the sections
         // show those (see ApplySyncState). Saving is off then, so the host's values never land in the ini.
+        // In an unmodded host's lobby the same banner says the mod is off (see ShowSyncState).
         _syncBanner = new Label {
-            Text = "Settings synced from host: these are the host's settings. Yours come back when you leave.",
+            Text = SyncBannerText,
             AutoSize = true, Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 9f),
             ForeColor = Color.FromArgb(0xD8, 0xF5, 0xE4), BackColor = Color.FromArgb(0x1F, 0x5C, 0x3D),
             Padding = new Padding(0, 6, 0, 6), Margin = new Padding(18, 6, 18, 0), Visible = false };
         root.Controls.Add(_syncBanner, 0, 3);
+
+        // ---- challenge settings banner ----
+        // The game's Challenges page can put the player's settings aside and use the ones the challenges need.
+        // Its "Return Your Settings" button is here too, and the X that deletes them and keeps the ones in use.
+        _chalBanner = new TableLayoutPanel {
+            AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Color.FromArgb(0x1F, 0x5C, 0x3D),
+            Padding = new Padding(10, 4, 10, 4), Margin = new Padding(18, 6, 18, 0), Visible = false };
+        _chalBanner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _chalBanner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _chalBanner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _chalBanner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _chalBanner.Controls.Add(new Label {
+            Text = "Challenge settings are on. Your own settings are saved.", AutoSize = true, Anchor = AnchorStyles.Left,
+            Font = new Font("Segoe UI Semibold", 9f), ForeColor = Color.FromArgb(0xD8, 0xF5, 0xE4) }, 0, 0);
+        var btnReturn = MakeButton("Return Your Settings", 0, 0, 170, secondary: true);
+        btnReturn.Anchor = AnchorStyles.Right;
+        btnReturn.Click += (_, _) => ReturnYourSettings();
+        _chalBanner.Controls.Add(btnReturn, 1, 0);
+        var btnKeep = MakeButton("X", 0, 0, 34, secondary: true);
+        btnKeep.Anchor = AnchorStyles.Right;
+        btnKeep.Click += (_, _) => KeepCurrentSettings();
+        Tip(btnKeep, "Delete your saved settings and keep the ones in use now.");
+        _chalBanner.Controls.Add(btnKeep, 2, 0);
+        root.Controls.Add(_chalBanner, 0, 4);
 
         // ---- footer ----
         var footer = new Panel { Dock = DockStyle.Fill };
@@ -833,7 +905,7 @@ public class MainForm : Form
         btnReset.Click      += (_, _) => ResetToDefaults();
         openFolder.Click    += (_, _) => { if (_inst != null) try { System.Diagnostics.Process.Start("explorer.exe", _inst.GameDir); } catch { } };
         footer.Controls.AddRange(new Control[] { _btnInstall, _btnSave, _btnUninstall, openFolder, btnReset, _dirtyLbl, _status });
-        root.Controls.Add(footer, 0, 4);
+        root.Controls.Add(footer, 0, 5);
 
         Controls.Add(root);
         StyleChecks(this);         // visible check boxes on the dark background
@@ -853,6 +925,7 @@ public class MainForm : Form
         foreach (var (k, cb) in _loopOptChecks) cb.Checked = IniDocs.BoolValue(k);
         foreach (var (k, cb) in _challengeChecks) cb.Checked = IniDocs.BoolValue(k);
         foreach (var (k, cb) in _randomBgChecks) cb.Checked = IniDocs.BoolValue(k, true);
+        foreach (var (k, cb) in _modContentChecks) cb.Checked = IniDocs.BoolValue(k, true);
         _spawnSpreadStartsNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_starts_at", 3), _spawnSpreadStartsNum);
         _spawnSpreadNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_pct", 0), _spawnSpreadNum);
         _spawnSpreadMaxNum.Value = ClampNum(IniDocs.IntValue("spawn_spread_max_pct", 0), _spawnSpreadMaxNum);
@@ -874,7 +947,9 @@ public class MainForm : Form
         _gentleShrineCheck.Checked = IniDocs.BoolValue("gentle_shrine_break");
         _stagesNum.Value = ClampNum(IniDocs.IntValue("stages_per_act", 3), _stagesNum);
         _allEliteCheck.Checked = IniDocs.BoolValue("all_elite_enemies");
+        _newElitesCheck.Checked = IniDocs.BoolValue("new_elites");
         _bossesNum.Value = ClampNum(IniDocs.IntValue("bosses_per_act", 1), _bossesNum);
+        _keysNum.Value = ClampNum(IniDocs.IntValue("keys_per_level", 1), _keysNum);
         _randWeaponCheck.Checked = IniDocs.BoolValue("random_match_weapon");
         _randNoTreeCheck.Checked = IniDocs.BoolValue("random_no_tree_default");
         _randArcheryCheck.Checked = IniDocs.BoolValue("random_archery_bow");
@@ -957,11 +1032,13 @@ public class MainForm : Form
         _pathBox.Text = dir;
         WatchSyncFile(dir);
         _synced = _inst.ReadFromSynced = _inst.HostSynced;
+        _chalOn = _inst.ChallengeSettingsOn;
         LoadFromIni();
         ShowSyncState();
     }
 
     // The game writes vultra_synced.ini as it takes a host's settings and deletes it as it leaves the lobby.
+    // vultra_your_settings.ini comes and goes with the challenges' settings (see ApplySyncState).
     // A change starts a short wait (the game writes the file one key at a time), then ApplySyncState.
     void WatchSyncFile(string dir)
     {
@@ -969,8 +1046,11 @@ public class MainForm : Form
         _syncWatch = null;
         try
         {
-            _syncWatch = new FileSystemWatcher(dir, "vultra_synced.ini") {
+            _syncWatch = new FileSystemWatcher(dir) {
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite, SynchronizingObject = this };
+            _syncWatch.Filters.Add("vultra_synced.ini");
+            _syncWatch.Filters.Add("vultra_your_settings.ini");
+            _syncWatch.Filters.Add("vultramod.ini");
             FileSystemEventHandler h = (_, _) => { _syncDebounce.Stop(); _syncDebounce.Start(); };
             _syncWatch.Created += h; _syncWatch.Changed += h; _syncWatch.Deleted += h;
             _syncWatch.Renamed += (_, _) => { _syncDebounce.Stop(); _syncDebounce.Start(); };
@@ -991,19 +1071,56 @@ public class MainForm : Form
     {
         if (_inst == null) return;
         bool now = _inst.HostSynced;
-        if (!now && !_synced) return;
+        // The Challenges page changed vultramod.ini: it put the player's settings aside or back, or put right ones
+        // that were changed since. Our own saves leave the stamp matching.
+        bool chal = _inst.ChallengeSettingsOn;
+        bool chalChanged = chal != _chalOn || (chal && _inst.IniStamp != _iniStamp);
+        if (!now && !_synced && !chalChanged) return;
+        _chalOn = chal;
         _synced = _inst.ReadFromSynced = now;
-        try { LoadFromIni(); }
-        catch (IOException) { _loading = false; _syncDebounce.Start(); return; }
-        ShowSyncState();
+        try { LoadFromIni(); ShowSyncState(); }
+        catch (IOException) { _loading = false; _syncDebounce.Start(); }
     }
 
     void ShowSyncState()
     {
+        bool noMod = _synced && _inst!.HostWithoutMod;
+        _syncBanner.Text = noMod ? NoModBannerText : SyncBannerText;
+        _syncBanner.ForeColor = noMod ? Color.FromArgb(0xFF, 0xEC, 0xC8) : Color.FromArgb(0xD8, 0xF5, 0xE4);
+        _syncBanner.BackColor = noMod ? Color.FromArgb(0x6E, 0x4A, 0x14) : Color.FromArgb(0x1F, 0x5C, 0x3D);
         _syncBanner.Visible = _synced;
+        _chalBanner.Visible = _chalOn;
         _syncGamePoll.Enabled = _synced;
         RefreshButtons();
-        if (_synced) SetStatus("Playing with the host's settings. Saving is off until you leave their lobby.", Ok);
+        if (noMod) SetStatus("The host doesn't have the mod. Your settings come back, and saving is on again, when you leave.", Ok);
+        else if (_synced) SetStatus("Playing with the host's settings. Saving is off until you leave their lobby.", Ok);
+    }
+
+    void ReturnYourSettings()
+    {
+        if (_inst == null) return;
+        try
+        {
+            if (_inst.ChallengeSettingsOn) _inst.ReturnYourSettings();   // not there: the game just did it
+            _chalOn = false;
+            LoadFromIni();
+            ShowSyncState();
+            if (!_synced) SetStatus("Your settings are back.", Ok);
+        }
+        catch (Exception ex) { _loading = false; SetStatus("Couldn't return your settings: " + ex.Message, Warn); }
+    }
+
+    void KeepCurrentSettings()
+    {
+        if (_inst == null) return;
+        try
+        {
+            _inst.KeepCurrentSettings();
+            _chalOn = false;
+            ShowSyncState();
+            if (!_synced) SetStatus("Your saved settings were deleted. The current ones are kept.", Ok);
+        }
+        catch (Exception ex) { SetStatus("Couldn't delete your saved settings: " + ex.Message, Warn); }
     }
 
     // Push the ini's values (or the host's, while synced) into the UI.
@@ -1031,6 +1148,7 @@ public class MainForm : Form
         foreach (var (k, cb) in _loopOptChecks) cb.Checked = _inst.ReadLoopOption(k);
         foreach (var (k, cb) in _challengeChecks) cb.Checked = _inst.ReadBool("challenges", k);
         foreach (var (k, cb) in _randomBgChecks) cb.Checked = _inst.ReadBool("random_backgrounds", k);
+        foreach (var (sec, k) in ModContentKeys) _modContentChecks[k].Checked = _inst.ReadBool(sec, k);
         _scalingStartsNum.Value = Math.Clamp(_inst.ReadScalingStartsAt(), (int)_scalingStartsNum.Minimum, (int)_scalingStartsNum.Maximum);
         _harderByNum.Value = (decimal)Math.Clamp(_inst.ReadHarderByPct(), (double)_harderByNum.Minimum, (double)_harderByNum.Maximum);
         _spawnStartsNum.Value = Math.Clamp(_inst.ReadSpawnIncreaseStartsAt(), (int)_spawnStartsNum.Minimum, (int)_spawnStartsNum.Maximum);
@@ -1046,7 +1164,9 @@ public class MainForm : Form
         _gentleShrineCheck.Checked = _inst.ReadGentleShrineBreak();
         _stagesNum.Value = ClampNum(_inst.ReadInt("difficulty", "stages_per_act", 3), _stagesNum);
         _allEliteCheck.Checked = _inst.ReadBool("difficulty", "all_elite_enemies");
+        _newElitesCheck.Checked = _inst.ReadBool("difficulty", "new_elites");
         _bossesNum.Value = ClampNum(_inst.ReadInt("difficulty", "bosses_per_act", 1), _bossesNum);
+        _keysNum.Value = ClampNum(_inst.ReadInt("difficulty", "keys_per_level", 1), _keysNum);
         _randWeaponCheck.Checked = _inst.ReadRandomMatchWeapon();
         _randNoTreeCheck.Checked = _inst.ReadRandomNoTreeDefault();
         _randArcheryCheck.Checked = _inst.ReadRandomArcheryBow();
@@ -1245,10 +1365,13 @@ public class MainForm : Form
         foreach (var (k, cb) in _loopOptChecks) d[k] = cb.Checked ? "1" : "0";
         foreach (var (k, cb) in _challengeChecks) d[k] = cb.Checked ? "1" : "0";
         foreach (var (k, cb) in _randomBgChecks) d[k] = cb.Checked ? "1" : "0";
+        foreach (var (k, cb) in _modContentChecks) d[k] = cb.Checked ? "1" : "0";
         d["gentle_shrine_break"] = _gentleShrineCheck.Checked ? "1" : "0";
         d["stages_per_act"] = ((int)_stagesNum.Value).ToString();
         d["all_elite_enemies"] = _allEliteCheck.Checked ? "1" : "0";
+        d["new_elites"] = _newElitesCheck.Checked ? "1" : "0";
         d["bosses_per_act"] = ((int)_bossesNum.Value).ToString();
+        d["keys_per_level"] = ((int)_keysNum.Value).ToString();
         d["keep_enchants_at_campfire"] = _mageKeepEnchCheck.Checked ? "1" : "0";
         d["fix_thor_hammer"] = _fixThorCheck.Checked ? "1" : "0";
         d["clear_broken_tile_art"] = _clearTileArtCheck.Checked ? "1" : "0";
@@ -1275,7 +1398,7 @@ public class MainForm : Form
     }
 
     // Records the current UI as the "saved" baseline (called after a load or a successful write).
-    void MarkSaved() { _savedSig = CurrentSignature(); UpdateDirty(); }
+    void MarkSaved() { _savedSig = CurrentSignature(); if (_inst != null) _iniStamp = _inst.IniStamp; UpdateDirty(); }
 
     void UpdateDirty()
     {
