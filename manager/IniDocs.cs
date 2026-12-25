@@ -3,7 +3,7 @@ using System.Reflection;
 namespace VUltra;
 
 /// <summary>
-/// The single source of every option's title and description: the bundled vultramod.ini.
+/// The single source of every option's title and description: the bundled vultramod.ini (the in-game menu reads its own copy).
 /// Parsed once at startup. For a normal option, the comment block directly above its
 /// "key = value" line is the help text - the first comment line is the Title (the control
 /// label) and the rest is the Desc (the tooltip). Spells instead use an inline trailing
@@ -23,14 +23,9 @@ public static class IniDocs
 
     // The template doubles as the single source of DEFAULT values: the value written next to
     // each key in vultramod.ini is what a brand-new user starts with (used by ModInstaller when
-    // no game-folder ini exists yet). To change the shipped defaults, edit dll/vultramod.ini.
+    // the game folder's ini doesn't have the key). To change the shipped defaults, edit dll/vultramod.ini.
     public static bool BoolValue(string key, bool fallback = false)
         => _vals.TryGetValue(key, out var v) ? v is "1" or "true" or "True" : fallback;
-    public static int IntValue(string key, int fallback = 0)
-        => _vals.TryGetValue(key, out var v) && int.TryParse(v, out var n) ? n : fallback;
-    public static double DoubleValue(string key, double fallback = 0)
-        => _vals.TryGetValue(key, out var v)
-           && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : fallback;
 
     static Dictionary<string, (string, string)> Load()
     {

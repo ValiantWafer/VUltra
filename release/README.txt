@@ -1,5 +1,5 @@
 ===============================================================================
-  V Ultra  -  v1.6.2
+  V Ultra  -  v1.7.0
   A mod for Vagante
 ===============================================================================
 
@@ -18,9 +18,10 @@ Make sure no other Vagante mods are installed first. V Ultra won't work
 alongside them.
 
 You don't need to keep the manager open. Once it's installed, the mod stays
-on with your settings every time you launch the game. Open the manager again
-whenever you want to change settings (click "Update Settings") or remove the
-mod (click "Uninstall").
+on with your settings every time you launch the game. To change settings, click
+the small button in the top left corner of the main menu or lobby in the game.
+Open the manager again for the two multiplayer settings that need a restart, or
+to remove the mod (click "Uninstall").
 
 Playing online: everyone should have the same version installed. The host's
 settings are used for everyone.
@@ -34,74 +35,72 @@ in your Steam Library, right-click Vagante > Properties > Installed Files >
 A Steam update or a file verify turns the mod off. Just click Install again.
 
 -------------------------------------------------------------------------------
-  WHAT'S NEW IN v1.6.2
+  WHAT'S NEW IN v1.7.0
 -------------------------------------------------------------------------------
 
+In-game menu
+- All the settings that were in the manager are now in the game, except two
+  multiplayer ones. Click the small button in the top left corner of the main
+  menu or lobby.
+- Changes are saved and applied at once. Pointing at a setting shows what it
+  does, and warns you if changing it would stop challenges from recording.
+- Works with a controller: press weapon swap and interact together (LB + RB by
+  default) to open it.
+- Drag the right corners to resize the menu.
+- "Reset Mod Defaults" goes back to how V Ultra ships and "Reset to Vanilla" to
+  the normal game. Making it easy to switch back to normal gameplay.
+- While you use a host's settings you can look at them but not change them,
+  apart from cosmetics and your own Random background pool.
+- The V Ultra version now shows after the game's own in the top left corner.
+
 Challenges
-- 15 new challenges made for the mod:
-  - Lumberjack: win on normal with a Woodsman. Only the player gets it, not the
-    whole team.
-  - Master Lumberjack: beat Lost Adventurer Phase 2 on hard with a Woodsman.
-    Only the player gets it, not the whole team.
-  - Will-o'-the-Wisp: beat Phase 2 on hard with the Wisp Curse at 5000 or more
-    damage
-  - Full Circle: beat Phase 2 on hard twice in one run by looping
-  - Blood Donor: get 20 rewards from The Bloody in one run on one character.
-    Only the player gets it, not the whole team.
-  - Ten for winning the game in any mode with challenge rules on:
-    - Birthday Suit (no armor)
-    - Unarmed and Dangerous (no weapons)
-    - Up Close and Personal (no bows or bombs)
-    - Cold Turkey (no potions or scrolls)
-    - Disenchanted (no spell books or starting spells)
-    - Deforestation (no skill trees)
-    - Nobody Special (no backgrounds)
-    - Locked Out (no keys)
-    - Look, Don't Touch (no picking up chickens, rats, eyebats, boxes or
-      fairies)
-    - Have a Blast (only bombs do damage, with unlimited bombs)
-- You can do several of the rule challenges in one run by turning on more of the
-  rules. The rules have to be on from the start of the run, before you make your
-  character. In a Steam lobby everyone needs the mod.
-- The community challenges now need the normal game's settings (no Woodsman, new
-  backgrounds, looping and so on). A run without them still pops up the
-  challenge, in red, but doesn't record it. Challenges you already completed
-  stay completed.
-- The new challenges allow the Woodsman, the four new backgrounds, the Thor's
-  Hammer fix and the new elites. Other gameplay settings still have to be the
-  normal game's, apart from the ones the challenge is about.
-- Each challenge shows if your settings are right for it, and has a "Use Required
-  Settings" button that switches to them. "Return Your Settings" puts your own
-  back, in the game or in the manager.
-- New "Hide Vanilla" and "Hide Modded" checkboxes on the Challenges page.
-- The challenge popup now shows every time you do a challenge, even if you
-  already completed it.
-- The Challenges page's scroll bar now ends at the last challenge.
-- Fixed "Only bombs do damage to enemies" letting other hits still do 1 damage.
+- 233 more challenges from the community board, with their posters credited.
+- Some need more than vanilla settings, like the Wisp Curse, the Portal spell or
+  Looping. "Use Required Settings" button next to the challenge sets it up for
+  you.
+- New search box on the Challenges page.
+- The restriction rules (No Armor, No Weapons and so on) no longer stop other
+  challenges from recording. Only "Only bombs do damage to enemies" still does.
+- Doing a challenge you already completed now shows an orange "Completed Again!"
+  popup. New ones stay gold.
 
-New elites
-- Elite Flame Tortoise: blue, 3x health, 1.5x damage, and its fire also goes up
-  and down.
-- Elite Mechanical Spider: blue, 3x health, jumps more often and faster, and
-  climbs walls twice as fast.
-- Both can show up as random elites in hard mode, and with "All enemies are
-  elite" mode. You can turn off the random ones with the new "Flame Tortoise and
-  Mechanical Spider can be elite" setting.
+New background
+- Wandslinger (Mage): starts with a random wand (never a Healing Wand) and the
+  Wand skill tree instead of the Rod and its tree. It replaces the "Wand skill
+  tree" and "Start with a random Wand" settings, and can be turned off.
 
-Settings
-- New "Keys per level" setting (0 to 10, default 1): how many treasure keys a
-  level's bosses drop in all. With several bosses, the last ones to die drop the
-  most. Before, every extra boss dropped its own key.
-- New settings to turn off the Woodsman and each of the four new backgrounds.
+New settings
+- Halloween event: brings back the game's cut event. The first Caves floor gets
+  a graveyard and pumpkin patch. Stand at it for about 5 seconds to bring out 15
+  monsters. The pumpkin ones drop candy that heals 5 HP and gives a Sugar Rush.
+- Christmas event: the snowy starting area and 20 snowballs each, any time of
+  the year. Starts with the next lobby you make.
+- Only one event can be on at a time, and challenges need both off.
+- Health and damage percentages for basic enemies, elites and bosses (10 to
+  1000). Any of them off 100 stops challenges from recording. Players without
+  the mod always take normal damage.
 
-Playing with a host who doesn't have the mod
-- The game automatically detects if you join a host that doesn't have the mod and
-  shuts off everything except cosmetics, so there is no need to uninstall it when
-  joining other public lobbies.
+Singleplayer saves
+- Saves keep the V Ultra settings they were made with, and loading one brings
+  them back. This means you can save and continue a challenge.
+- Runs continued from a save made before 1.7.0, or last saved without the mod,
+  don't record challenges.
 
 Changes
-- Scavenger 1: If you learn it at a campfire, sit down again to get its healing
-  right there. Once per campfire.
+- Changing a setting that characters are made with (starting items, backgrounds,
+  the Woodsman and so on) sends everyone in the lobby back to picking a class.
+- The manager now only installs the mod and has the two multiplayer settings
+  that need a restart. Everything you set in the game is kept when you install.
+
+Fixes
+- The Portal spell never ran out of charges. It now has as many as Teleport.
+  Only placing the first portal uses one.
+- When hosting, a Woodsman or new background turned on in the lobby came out as
+  another class or background until you made a new lobby.
+- A singleplayer run that used cheats could record challenges again after saving
+  and continuing.
+- With "Random class: weapon matches first weapon skill tree" on, a Random
+  character with Will of the Elements didn't get its enchanted Caestus.
 
 Older release notes: https://github.com/ValiantWafer/VUltra/releases
 

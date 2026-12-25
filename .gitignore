@@ -17,6 +17,7 @@ dll/openal32.dll
 dll/openal32.lib
 dll/openal32.exp
 dll/*.obj
+dll/*.res
 dll/*.exp
 dll/*.lib
 dll/build.log

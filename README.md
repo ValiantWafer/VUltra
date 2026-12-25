@@ -11,7 +11,9 @@ copy of the real dll, and on load it patches a handful of functions inside
 `vagante.exe`. Addresses are read from the live module, so it survives ASLR, and
 every patch checks the bytes it's about to overwrite first.
 
-You set everything in `vultramod.ini`, either by hand or with the manager app.
+You change the settings in the game: a small button in the top left of the main menu
+and the lobby folds down the mod's menu. They are kept in `vultramod.ini`, which you
+can also edit by hand.
 
 This repo only contains my own code. No game files, art, or symbols are in here.
 You need your own copy of Vagante.
@@ -22,7 +24,8 @@ You need your own copy of Vagante.
 
 - `dll/` - the mod. `dllmain.cpp` is the whole thing. `proxy.def`, `exports.h`, and
   `openal_exports.json` set up the OpenAL forwarders.
-- `manager/` - a small WinForms app (.NET 9) that installs the mod and edits the ini.
+- `manager/` - a small WinForms app (.NET 9) that installs the mod and has the few
+  settings that need a restart.
 - `re/` - the Python scripts I used to find addresses in the game. They read
   `vagante.pdb`, which isn't included.
 - `_local/` - gitignored, not part of this repo: my dev tools and tests, game data,
@@ -42,7 +45,7 @@ Easiest is the manager app: it finds your Steam install and has an Install butto
 
 1. Download latest release and unzip it into its own folder
 2. Open VUltraManager.exe and click "Install" button at bottom
-3. Toggle any settings on and off, hit "Update Settings" (Some settings can be toggled while Vagante is open)
+3. Start Vagante and click the small button on the top left in the main menu or lobby to change the settings
 
 By hand: back up `openal32.dll` as `openal32.orig.dll`, copy it to
 `openal32_real.dll`, then drop the built proxy in as `openal32.dll`. Put

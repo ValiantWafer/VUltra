@@ -1,0 +1,2 @@
+// The shipped settings file, inside the DLL: the in-game menu takes each setting's title, description, section and default from it.
+1 RCDATA "vultramod.ini"

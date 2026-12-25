@@ -68,7 +68,8 @@ jobs:
         working-directory: dll
         run: |
           call "%VCVARS%" || exit /b 1
-          cl /nologo /LD /O2 /MT /EHsc /DNDEBUG /DVULTRA_NO_TEST_HARNESS dllmain.cpp /link /OUT:openal32.dll /MACHINE:X86 || exit /b 1
+          rc /nologo /fo vultra.res vultra.rc || exit /b 1
+          cl /nologo /LD /O2 /MT /EHsc /DNDEBUG /DVULTRA_NO_TEST_HARNESS dllmain.cpp vultra.res /link /OUT:openal32.dll /MACHINE:X86 || exit /b 1
           copy /y openal32.dll ..\manager\VUltra.dll || exit /b 1
 
       - name: Set up .NET
