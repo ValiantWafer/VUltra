@@ -1,5 +1,5 @@
 ===============================================================================
-  V Ultra  -  v1.7.0
+  V Ultra  -  v1.7.1
   A mod for Vagante
 ===============================================================================
 
@@ -35,72 +35,74 @@ in your Steam Library, right-click Vagante > Properties > Installed Files >
 A Steam update or a file verify turns the mod off. Just click Install again.
 
 -------------------------------------------------------------------------------
-  WHAT'S NEW IN v1.7.0
+  WHAT'S NEW IN v1.7.1
 -------------------------------------------------------------------------------
 
-In-game menu
-- All the settings that were in the manager are now in the game, except two
-  multiplayer ones. Click the small button in the top left corner of the main
-  menu or lobby.
-- Changes are saved and applied at once. Pointing at a setting shows what it
-  does, and warns you if changing it would stop challenges from recording.
-- Works with a controller: press weapon swap and interact together (LB + RB by
-  default) to open it.
-- Drag the right corners to resize the menu.
-- "Reset Mod Defaults" goes back to how V Ultra ships and "Reset to Vanilla" to
-  the normal game. Making it easy to switch back to normal gameplay.
-- While you use a host's settings you can look at them but not change them,
-  apart from cosmetics and your own Random background pool.
-- The V Ultra version now shows after the game's own in the top left corner.
+New buttons (pause menu, Controls page)
+- Spell Binds: a new box in the inventory's Skill tab, under Quick Swap. It gives
+  you three extra buttons, Cast Spell 2, 3 and 4, that each cast their own spell.
+  Set the buttons on the Controls page and pick their spells with Configure. It
+  replaces Quick Cast and Quick Swap while it's on. Steam Input's native
+  controller mode can't use the extra buttons.
+- Zoom In and Zoom Out: change the game's Zoom setting. Hold to keep going.
+- Death's Acolyte Shirt: puts on a shirt from your bag with "Death becomes easier
+  to encounter". Press it again to put your other shirt back on. If you have
+  several, it picks the last one you wore. It never puts on an unidentified,
+  cursed or god cursed shirt.
+- Mod Menu: opens and closes the V Ultra menu.
+- Keyboard and controller each have their own. The red X beside a button clears
+  it for the device shown.
+- L + R on a controller now closes the V Ultra menu too, and no longer opens it
+  while your inventory is open. Each player can turn the shortcut off with
+  "L + R Opens Mod Menu".
+- L and R no longer jump between the menu's sections.
+
+Fixes for bugs in the original game
+All are on by default, with their own settings under Quality of Life. In co-op
+the host's choice applies to everyone, except for the load menu fix.
+- Spirits: a failed cast no longer stops the spell from working until you die.
+- Campfire revives: reviving someone who is still loading no longer leaves them a
+  skeleton for good. Anyone who dies just as a level ends now always gets a grave.
+- Campfire teleports: a random teleport can no longer leave you stuck under the
+  floor.
+- Bow aim: bows, crossbows, the Arm Cannon and thrown weapons no longer get stuck
+  aiming straight ahead.
+- Rock Worm: it now dies where it is, and its key drops where you can reach it.
+  Only the host needs the mod.
+- Man-eating plants: they can no longer kill you instantly by dragging you into a
+  wall. Each player needs the mod to be protected.
+- Brood Demon and Behemoth: they no longer fly off into the sky after a summoned
+  monster. Only the host needs the mod.
+- Rift teleporters: they now work under water. Each player needs the mod.
+- Load menu: one damaged save no longer crashes it. That save is left out and the
+  others still work.
+
+Balance Changes (new menu section)
+- Keys And Orbs Come Back From The Void: keys and rune orbs that fall into the
+  void land at the exit door, including the key of a boss that dies there. In
+  co-op, a chat message tells everyone. Off by default, and only the host needs
+  the mod. Challenges need it off.
 
 Challenges
-- 233 more challenges from the community board, with their posters credited.
-- Some need more than vanilla settings, like the Wisp Curse, the Portal spell or
-  Looping. "Use Required Settings" button next to the challenge sets it up for
-  you.
-- New search box on the Challenges page.
-- The restriction rules (No Armor, No Weapons and so on) no longer stop other
-  challenges from recording. Only "Only bombs do damage to enemies" still does.
-- Doing a challenge you already completed now shows an orange "Completed Again!"
-  popup. New ones stay gold.
+- Modded challenges now only need at least 16 of the 19 spells on, and any 16
+  will do. You can turn on Portal, Telekinesis and Psychic Push and turn off up
+  to as many others. Vanilla challenges still need the normal spells.
+- "Reset Mod Defaults" leaves your spells alone, unless fewer than 16 are on.
+- NITC never completed in online co-op. All 4 players need this version.
+- These now check rules from their creators that were missing: Unskilled,
+  Harbringer of Death, The Four Horsemen of the Apocolypse, Guildmaster, God
+  Knight EX, Army of Two, Caverns and Abominations, Boomerang Spam, Flailing
+  Around, True W Challenge, The Mimic Pet Challenge, Semi-Pacifist, Are you
+  Deranged?! and Tactical Master. In online co-op the host needs this version for
+  them to complete.
+- More descriptions now say when a challenge is singleplayer only, or when only
+  the player who does it gets it.
 
-New background
-- Wandslinger (Mage): starts with a random wand (never a Healing Wand) and the
-  Wand skill tree instead of the Rod and its tree. It replaces the "Wand skill
-  tree" and "Start with a random Wand" settings, and can be turned off.
-
-New settings
-- Halloween event: brings back the game's cut event. The first Caves floor gets
-  a graveyard and pumpkin patch. Stand at it for about 5 seconds to bring out 15
-  monsters. The pumpkin ones drop candy that heals 5 HP and gives a Sugar Rush.
-- Christmas event: the snowy starting area and 20 snowballs each, any time of
-  the year. Starts with the next lobby you make.
-- Only one event can be on at a time, and challenges need both off.
-- Health and damage percentages for basic enemies, elites and bosses (10 to
-  1000). Any of them off 100 stops challenges from recording. Players without
-  the mod always take normal damage.
-
-Singleplayer saves
-- Saves keep the V Ultra settings they were made with, and loading one brings
-  them back. This means you can save and continue a challenge.
-- Runs continued from a save made before 1.7.0, or last saved without the mod,
-  don't record challenges.
-
-Changes
-- Changing a setting that characters are made with (starting items, backgrounds,
-  the Woodsman and so on) sends everyone in the lobby back to picking a class.
-- The manager now only installs the mod and has the two multiplayer settings
-  that need a restart. Everything you set in the game is kept when you install.
-
-Fixes
-- The Portal spell never ran out of charges. It now has as many as Teleport.
-  Only placing the first portal uses one.
-- When hosting, a Woodsman or new background turned on in the lobby came out as
-  another class or background until you made a new lobby.
-- A singleplayer run that used cheats could record challenges again after saving
-  and continuing.
-- With "Random class: weapon matches first weapon skill tree" on, a Random
-  character with Will of the Elements didn't get its enchanted Caestus.
+Other changes
+- The menu's "Challenges" section is now called "Restrictions". Its rules are the
+  same.
+- The host no longer announces debug cheats in chat at the start of a run.
+- Clearer wording in the menu's descriptions.
 
 Older release notes: https://github.com/ValiantWafer/VUltra/releases
 
