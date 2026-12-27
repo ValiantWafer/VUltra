@@ -681,7 +681,11 @@ typedef void (__thiscall *updateStats_t)(void* self, int a, int b);
 static updateStats_t g_updateStatsTramp = nullptr;   // trampoline to the real Player::updateStats
 static float woodsman_stats_pre(uint8_t* p);         // Momentum bonus off before the rebuild (below)
 static void woodsman_stats(uint8_t* p, float lifted); // and back on after it
+static const void* g_statsOwn = nullptr;             // this game's own player while a client reads a message that can change its gear (stats_read)
+static volatile bool g_fixStatUpdate = true;         // [mage] fix_stat_update: the fix below is on (stats_read)
+static bool g_statsStale = false;                    // and whether its gear changed without its stats being worked out
 static void __fastcall det_updateStats(void* self, void* /*edx*/, int a, int b) {
+    if (self && self == g_statsOwn && !b) g_statsStale = true;
     const float lifted = self ? woodsman_stats_pre(static_cast<uint8_t*>(self)) : 0.0f;
     g_updateStatsTramp(self, a, b);                  // run the real stat recompute first
     if (!self) return;
@@ -697,6 +701,45 @@ static void __fastcall det_updateStats(void* self, void* /*edx*/, int a, int b) 
         if (sl->fillFrames > 0) { *hp = sl->target; sl->fillFrames--; }       // start full (re-fill window)
         else if (*hp > sl->target) *hp = sl->target;                         // otherwise just clamp to max
     }
+}
+// Online, a client's stats stayed those of the item before. What an item really gives comes in a message of its own
+// (Client::onReceiveEntityDetails), mostly after the item is on and the host's stat message was read. Item::deserializeDetails
+// then swaps the item's effects on the player (DEF, speeds and so on), but never works the stats out again. Putting on or
+// taking off gear in a game update doesn't either: updateStats does nothing on a networked player (+0xa2) unless forced.
+// So the totals were only right after the next change. Work them out after any such message that changed the gear.
+// The stat bonuses (+0x450) and +0x1fc.. +0x208 come from the host as final numbers, and the effects would add to them a
+// second time, so those stay as they were (if the host's new ones aren't here yet, its stat message brings them).
+typedef void (__fastcall *clientMsg_t)(void* client, void* edx, void* msg);
+static uint8_t* stats_own_player(const uint8_t* c) {
+    uint8_t** pb = *reinterpret_cast<uint8_t** const*>(c + 0x898), **pe = *reinterpret_cast<uint8_t** const*>(c + 0x89c);   // vector<shared_ptr<Player>>
+    uint8_t** slot = pb + c[0x2551] * 2;
+    return pb && slot < pe ? *slot : nullptr;
+}
+static void stats_read(uint8_t* c, void* edx, void* msg, uintptr_t rva) {
+    const clientMsg_t read = reinterpret_cast<clientMsg_t>(g_base + rva);
+    uint8_t* p = stats_own_player(c);
+    const int* bonus = p ? *reinterpret_cast<int**>(p + 0x450) : nullptr;
+    if (!g_fixStatUpdate || !bonus || !p[0xa2] || *reinterpret_cast<int**>(p + 0x454) - bonus != 7) { read(c, edx, msg); return; }
+    int bonusWas[7], extraWas[4];
+    memcpy(bonusWas, bonus, sizeof(bonusWas));
+    memcpy(extraWas, p + 0x1fc, sizeof(extraWas));
+    g_statsOwn = p;
+    g_statsStale = false;
+    read(c, edx, msg);
+    g_statsOwn = nullptr;
+    if (!g_statsStale || stats_own_player(c) != p) return;   // (the message can bring a new player)
+    memcpy(*reinterpret_cast<int**>(p + 0x450), bonusWas, sizeof(bonusWas));
+    memcpy(p + 0x1fc, extraWas, sizeof(extraWas));
+    const int defWas = *reinterpret_cast<int*>(p + 0x21c);
+    reinterpret_cast<updateStats_t>(g_base + 0x002cb380)(p, 0, 1);
+    logmsg("[stats] own gear changed (%s): DEF %d -> %d", rva == 0x0014f0c0 ? "item details" : "game update", defWas, *reinterpret_cast<int*>(p + 0x21c));
+}
+static void __fastcall det_statsGameUpdate(void* c, void* edx, void* msg) { stats_read(static_cast<uint8_t*>(c), edx, msg, 0x00158a80); }
+static void __fastcall det_statsItemDetails(void* c, void* edx, void* msg) { stats_read(static_cast<uint8_t*>(c), edx, msg, 0x0014f0c0); }
+// ItemAttribute::doEffect(cursed, on, shared_ptr<Player>), as Item::deserializeDetails calls it on a worn item.
+static void __fastcall det_statsDoEffect(void* attr, void* edx, int cursed, int on, void* player, void* ctrl) {
+    if (player && player == g_statsOwn) g_statsStale = true;
+    reinterpret_cast<void (__fastcall*)(void*, void*, int, int, void*, void*)>(g_base + 0x0023b200)(attr, edx, cursed, on, player, ctrl);
 }
 // The DEPRIVED branch only builds its weapon (caestus) when background(+0x824)==0x12; otherwise it
 // `jne 0x70b667` and the deprived ends up unarmed -- so for most backgrounds there's no weapon for our
@@ -879,10 +922,12 @@ static volatile bool g_keepEnchants = true;   // [mage] self-enchant buffs (fire
 static volatile bool g_fixCampRevive = true;   // [mage] fix_campfire_revive: a campfire revive of a player who is still loading reaches them (det_graveState), and a death as the level ends gets a grave (det_playerInput)
 static volatile bool g_fixCampTeleport = true;   // [mage] fix_campfire_teleport: teleports at a campfire never leave you under its floor (det_randomSpot, camp_unsafe_spot)
 static volatile bool g_voidItems = false;   // [balance] save_void_items: keys and rune orbs that fall into the void come back at the exit (void_item_rescue)
+static volatile bool g_toastAgain = true, g_toastCheated = false;   // [cosmetic] toast_completed_again / toast_not_recorded: those challenge notifications show
 static volatile bool g_fixBowAim = true;   // [mage] fix_bow_aim: a melee button let go unseen no longer locks a bow's aim (det_meleeHeld)
 static volatile bool g_fixRockWorm = true;   // [mage] fix_rock_worm: the Rock Worm dies when its health is gone, wherever it is, and its reward is within reach (det_wormAI)
 static volatile bool g_fixFlyingBosses = true;   // [mage] fix_flying_bosses: the Brood Demon and the Behemoth never head for a spot outside the level (boss_hover)
 static volatile bool g_fixTeleporters = true;   // [mage] fix_flooded_teleporters: a Rift teleporter under water works (det_teleporterGround)
+static volatile bool g_askAsceticVow = true;   // [mage] ask_ascetic_vow: Yes / No before worn gear breaks an Ascetic's vow (ascetic_holds)
 static volatile bool g_fixLoadMenu = true;   // [mage] fix_load_menu: a damaged save is left out of the load menu instead of crashing it (stub_gameLoad)
 static volatile bool g_fixPlant = true;   // [mage] fix_plant_death: a man-eating plant pulling you into a wall no longer kills you (det_playerCollides)
 static volatile bool g_fixSpirits = true;   // [mage] fix_spirits: a failed cast of Spirits no longer stops every later one (spirits_drop_dead)
@@ -955,7 +1000,7 @@ static void* volatile g_lastServer = nullptr;  // the Server that ran that step 
 // only takes the host keys its own build reads (parse_host_cfg), so a key one side lacks stays the client's
 // own. Bump the minor (1.7.0) on any change that an older build can't follow (a new net format, a key whose
 // meaning changed).
-static const char* const VULTRA_VERSION = "1.7.1";
+static const char* const VULTRA_VERSION = "1.7.2";
 static bool vultra_compat(const char* v) {
     int a = -1, b = -1, x = -2, y = -2;
     if (!v || sscanf_s(v, "%d.%d", &a, &b) != 2) return false;
@@ -976,7 +1021,10 @@ static const char* const g_cfgNoSync[] = {
     "test_warp", "warp_floor", "allow_midgame_spectators", "keep_lobby_joinable", "host_settings_sync",
     "clear_broken_tile_art",   // cosmetic, each player's own choice
     "fix_load_menu",           // about this PC's own save files
+    "fix_stat_update",         // only this game's copy of its own player
+    "ask_ascetic_vow",         // a question in the player's own menu
     "unique_spell_books",      // cosmetic, each player's own choice
+    "toast_completed_again", "toast_not_recorded",   // cosmetic, each player's own choice
 };
 static bool cfg_is_synced(const char* key) {
     for (const char* k : g_cfgNoSync) if (_stricmp(k, key) == 0) return false;
@@ -1278,7 +1326,9 @@ static void load_config() {
     g_fixCampTeleport = cfg_int("mage", "fix_campfire_teleport", 1, g_iniPath) != 0;   // live-toggleable, synced (each game moves its own player)
     g_voidItems = cfg_int("balance", "save_void_items", 0, g_iniPath) != 0;   // live-toggleable (host)
     g_fixBowAim = cfg_int("mage", "fix_bow_aim", 1, g_iniPath) != 0;   // live-toggleable, synced (each game aims its own player)
+    g_askAsceticVow = cfg_int("mage", "ask_ascetic_vow", 1, g_iniPath) != 0;   // live-toggleable, local only
     g_fixLoadMenu = cfg_int("mage", "fix_load_menu", 1, g_iniPath) != 0;   // live-toggleable, local only
+    g_fixStatUpdate = cfg_int("mage", "fix_stat_update", 1, g_iniPath) != 0;   // live-toggleable, local only
     g_fixPlant = cfg_int("mage", "fix_plant_death", 1, g_iniPath) != 0;   // live-toggleable, synced (each game steps its own player)
     g_fixTeleporters = cfg_int("mage", "fix_flooded_teleporters", 1, g_iniPath) != 0;   // live-toggleable, synced (each game steps its own player)
     g_fixRockWorm = cfg_int("mage", "fix_rock_worm", 1, g_iniPath) != 0;   // live-toggleable (host)
@@ -1320,6 +1370,8 @@ static void load_config() {
     g_fixThorHammer = cfg_int("player", "fix_thor_hammer", 1, g_iniPath) != 0;  // live-toggleable
     g_clearBrokenTileArt = cfg_int("cosmetic", "clear_broken_tile_art", 1, g_iniPath) != 0;  // live-toggleable, local only
     g_uniqueBooks = cfg_int("cosmetic", "unique_spell_books", 1, g_iniPath) != 0;  // live-toggleable, local only
+    g_toastAgain = cfg_int("cosmetic", "toast_completed_again", 1, g_iniPath) != 0;  // live-toggleable, local only
+    g_toastCheated = cfg_int("cosmetic", "toast_not_recorded", 0, g_iniPath) != 0;  // live-toggleable, local only
     g_randWeaponMatch = cfg_int("player", "random_match_weapon", 0, g_iniPath) != 0;  // live-toggleable
     g_randNoTreeDefault = cfg_int("player", "random_no_tree_default", 1, g_iniPath) != 0;  // 1=default weapon, 0=fists
     g_randArcheryBow = cfg_int("player", "random_archery_bow", 1, g_iniPath) != 0;  // Archery tree -> +bow +30 arrows
@@ -1590,7 +1642,7 @@ enum Deed { DEED_BEHEMOTH, DEED_SENDER, DEED_BLINK, DEED_MACHINA, DEED_LOOKS, DE
             DEED_SONG, DEED_CAST,   // Erifort Idol: sang enough. Cast a spell
             DEED_PLUS,              // from here on in the second word, all of them cards (DEED_CARD_PLUS)
             DEED_PVP = DEED_PLUS, DEED_PING_PONG, DEED_BITCOIN, DEED_POOL_BOY, DEED_POOLS_CLOSED, DEED_WARS, DEED_RELATION, DEED_THIEF, DEED_INEQUALIS,
-            DEED_LOSS, DEED_CLERIC, DEED_UEFA,
+            DEED_LOSS, DEED_CLERIC, DEED_UEFA, DEED_VILLAIN,
             DEED_COUNT };
 static_assert(DEED_PLUS == 32 && DEED_COUNT <= 64, "a deed is a bit of one of two LONGs");
 static volatile LONG g_deeds[8] = {}, g_deedDirty = 0, g_deedPublish = 0;   // Deed bits, by player, then the second words / to look at (deeds_settle) / a host: to publish
@@ -1620,7 +1672,7 @@ static void deeds_client_read(const char* v, uint64_t lobby) {
 static void deeds_client_clear() { g_deedsKnown = true; g_deedsLobby = 0; for (auto& h : g_deedsHost) InterlockedExchange(&h, 0); }
 // The Bone Zone: how each player has beaten each boss as a skeleton this run. 0 not, else 1, and 1 more without damage taken, 2 more in hard mode.
 // A host tells the others in its lobby (vultra_bones: 19 digits a player), as the deeds.
-static const int BONE_BOSSES = 19;
+static const int BONE_BOSSES = 19, BONE_GOAL_MAIN = 15, BONE_GOAL_MASTER = 75;
 static volatile char g_bones[4][BONE_BOSSES] = {}, g_bonesHost[4][BONE_BOSSES] = {};
 static char g_bonesSeen[4][BONE_BOSSES] = {};    // looked at already
 static volatile LONG g_bonesDirty = 0, g_bonesPublish = 0;
@@ -1774,16 +1826,70 @@ static void host_on_member(uint64_t lobby, uint64_t member) {
 // lobby ([host] host_without_mod = 1): managers up to 1.6.2 show those values and a banner saying which while it is
 // there, and the client's own again once it is gone.
 static void synced_file_path(char* out) { host_dir_file("vultra_synced.ini", out); }
-static void synced_file_write() {   // caller holds g_cfgLock, right after apply_config_now with the overrides
-    char path[MAX_PATH]; synced_file_path(path);
-    if (!CopyFileA(g_iniPath, path, FALSE)) { logmsg("[sync] couldn't write vultra_synced.ini (%lu)", GetLastError()); return; }
-    for (int i = 0; i < g_cfgSnapN; i++)
-        if (g_cfgSnapSec[i]) WritePrivateProfileStringA(g_cfgSnapSec[i], g_cfgSnap[i].key, g_cfgSnap[i].val, path);
-    if (g_cfgVanilla) {   // those managers show their "host does not have mod" banner instead
-        WritePrivateProfileStringA("loop", "test_warp", "0", path);   // not in the snapshot (never synced)
-        WritePrivateProfileStringA("host", "host_without_mod", "1", path);
+struct IniSet { const char* sec; const char* key; const char* val; bool done; };
+static bool ini_name_is(const std::string& s, size_t b, size_t e, const char* name) {   // s[b..e), spaces around it left out, in any case
+    while (b < e && (s[b] == ' ' || s[b] == '\t')) b++;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r')) e--;
+    return strlen(name) == e - b && _strnicmp(s.c_str() + b, name, e - b) == 0;
+}
+static std::string ini_set_all(const std::string& in, std::vector<IniSet>& sets) {   // an ini's text with those values. A missing key goes at the end of its section
+    const char* nl = in.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    std::string out, sec;
+    out.reserve(in.size() + 1024);
+    bool inSec = false;
+    auto put = [&](IniSet& s) { out += s.key; out += '='; out += s.val; out += nl; s.done = true; };
+    auto finish = [&]() {
+        if (!out.empty() && out.back() != '\n') out += nl;
+        for (IniSet& s : sets) if (inSec && !s.done && _stricmp(s.sec, sec.c_str()) == 0) put(s);
+    };
+    for (size_t at = 0; at < in.size(); ) {
+        size_t end = in.find('\n', at);
+        const size_t next = end == std::string::npos ? in.size() : end + 1;
+        if (end == std::string::npos) end = in.size();
+        const size_t b = in.find_first_not_of(" \t", at);
+        bool replaced = false;
+        if (b < end && in[b] == '[') {
+            const size_t close = in.find(']', b);
+            if (close < end) { finish(); sec.assign(in, b + 1, close - b - 1); inSec = true; }
+        } else if (inSec && b < end && in[b] != ';') {
+            const size_t eq = in.find('=', b);
+            if (eq < end)
+                for (IniSet& s : sets)
+                    if (!s.done && _stricmp(s.sec, sec.c_str()) == 0 && ini_name_is(in, b, eq, s.key)) { put(s); replaced = true; break; }
+        }
+        if (!replaced) out.append(in, at, next - at);
+        at = next;
     }
-    WritePrivateProfileStringA(nullptr, nullptr, nullptr, path);   // flush
+    finish();
+    for (size_t i = 0; i < sets.size(); i++) {   // sections it doesn't have
+        if (sets[i].done) continue;
+        out += '['; out += sets[i].sec; out += ']'; out += nl;
+        for (size_t k = i; k < sets.size(); k++) if (!sets[k].done && _stricmp(sets[k].sec, sets[i].sec) == 0) put(sets[k]);
+    }
+    return out;
+}
+// Written in one go: WritePrivateProfileString writes the whole file again for each key, which with a hundred of them
+// froze the client for a second or more each time the host changed a setting.
+static void synced_file_write() {   // caller holds g_cfgLock, right after apply_config_now with the overrides
+    std::string text;
+    FILE* f = nullptr;
+    if (fopen_s(&f, g_iniPath, "rb") || !f) { logmsg("[sync] couldn't read vultramod.ini for vultra_synced.ini"); return; }
+    char buf[8192];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0; ) text.append(buf, n);
+    fclose(f);
+    std::vector<IniSet> sets;
+    if (g_cfgVanilla) {   // those managers show their "host does not have mod" banner instead
+        sets.push_back({ "loop", "test_warp", "0", false });   // not in the snapshot (never synced)
+        sets.push_back({ "host", "host_without_mod", "1", false });
+    }
+    for (int i = 0; i < g_cfgSnapN; i++)
+        if (g_cfgSnapSec[i]) sets.push_back({ g_cfgSnapSec[i], g_cfgSnap[i].key, g_cfgSnap[i].val, false });
+    text = ini_set_all(text, sets);
+    char path[MAX_PATH]; synced_file_path(path);
+    f = nullptr;
+    if (fopen_s(&f, path, "wb") || !f) { logmsg("[sync] couldn't write vultra_synced.ini"); return; }
+    fwrite(text.data(), 1, text.size(), f);
+    fclose(f);
 }
 static void synced_file_delete() {
     char path[MAX_PATH]; synced_file_path(path);
@@ -2154,6 +2260,8 @@ static bool tile_breakable(const uint8_t* t) { return t && (t[0] == 1 || t[0] ==
 static void clear_tile_foreground(uint8_t* t) { *reinterpret_cast<int16_t*>(t + OFF_TILE_FOREGROUND) = -1; }
 
 static volatile LONG g_lossDug = 0;              // tiles were broken since the last look (Loss Challenge)
+static const uint8_t* villain_before(const uint8_t* lvl, int x0, int y0, int x1, int y1);   // Villain Challenge (below)
+static void villain_after(const uint8_t* lvl, const uint8_t* thrower);
 static unsigned __fastcall det_destroyTiles(void* level, void*, int x0, int y0, int x1, int y1) {
     InterlockedExchange(&g_lossDug, 1);
     if (g_clearBrokenTileArt && level && !static_cast<uint8_t*>(level)[OFF_LEVEL_CLIENTSIDE]) {
@@ -2167,7 +2275,10 @@ static unsigned __fastcall det_destroyTiles(void* level, void*, int x0, int y0, 
                 if (tile_breakable(t)) clear_tile_foreground(t);
             }
     }
-    return g_destroyTilesTramp(level, x0, y0, x1, y1);
+    const uint8_t* villain = villain_before(static_cast<const uint8_t*>(level), x0, y0, x1, y1);
+    const unsigned broke = g_destroyTilesTramp(level, x0, y0, x1, y1);
+    if (villain) villain_after(static_cast<const uint8_t*>(level), villain);
+    return broke;
 }
 
 static void __fastcall det_clientTileSolid(void* level, void*, int x, int y, int solid, int refresh) {
@@ -2479,6 +2590,13 @@ static bool player_has_bg(const void* player, int type) {
     ReleaseSRWLockShared(&g_bgLock);
     return r;
 }
+static bool bg_by_slot(const void* player) {   // a copy that goes by its slot's extra picks (it has none filed for itself)
+    bool r = false;
+    AcquireSRWLockShared(&g_bgLock);
+    for (const BgOwner& e : g_bgOwners) if (e.player == player) { r = e.bySlot; break; }
+    ReleaseSRWLockShared(&g_bgLock);
+    return r;
+}
 static int __cdecl bg_check(const void* player, int type) { return player_has_bg(player, type) ? 1 : 0; }
 static void bg_set_owner(const void* player, bool bySlot, const BgMask& extra) {
     AcquireSRWLockExclusive(&g_bgLock);
@@ -2735,7 +2853,29 @@ static void bg_new_start(uint8_t* p) {
         *reinterpret_cast<int*>(p + OFF_PLR_DEF_BONUS) -= 2;
         player_update_stats(p, 0, 0);
     }
-    if (player_has_bg(p, BG_DASHER) && !player_has_skill(p, SKILL_DASH)) player_give_skill(p, SKILL_DASH);
+    // (a copy still says slot 0 here: an extra Dasher's Dash comes from bg_late_spells)
+    if ((bg_by_slot(p) ? p[BGP_OFF_PLR_BG] == BG_DASHER : player_has_bg(p, BG_DASHER)) && !player_has_skill(p, SKILL_DASH)) player_give_skill(p, SKILL_DASH);
+}
+// A client's copy of a player goes by its slot's extra backgrounds, but its slot isn't known while it is built, so the spells
+// those start with (an Acolyte of Light's Heal, a Dasher's Dash) are given when the game works its starting stats out again,
+// which it does once the slot is set. In the host's order: the game sends which spell is cast as its place in the list.
+static const int BG_ACOLYTE_LIGHT_TYPE = 29, SKILL_HEAL = 18;
+static void bg_late_spells(uint8_t* p) {
+    if (t_bgBuilding == p || g_ruleNoStartSpells || !bg_by_slot(p)) return;
+    if (player_has_bg(p, BG_ACOLYTE_LIGHT_TYPE) && !player_has_skill(p, SKILL_HEAL)) {
+        player_give_skill(p, SKILL_HEAL);
+        logmsg("[bgnew] player %p (slot %d): Heal from an extra Acolyte of Light", p, p[BGP_OFF_PLR_SLOT]);
+    }
+    if (player_has_bg(p, BG_DASHER) && !player_has_skill(p, SKILL_DASH)) {
+        player_give_skill(p, SKILL_DASH);
+        logmsg("[bgnew] player %p (slot %d): Dash from an extra Dasher", p, p[BGP_OFF_PLR_SLOT]);
+    }
+}
+// The slot's backgrounds changed (another roll in the lobby): the spells only the old ones gave go.
+static bool player_remove_skill(uint8_t* p, int type);   // (Challenge rules, below)
+static void bg_drop_spells(uint8_t* p, const BgMask& was) {
+    if (bgm_has(was, BG_ACOLYTE_LIGHT_TYPE) && !player_has_bg(p, BG_ACOLYTE_LIGHT_TYPE)) player_remove_skill(p, SKILL_HEAL);
+    if (bgm_has(was, BG_DASHER) && !player_has_bg(p, BG_DASHER)) player_remove_skill(p, SKILL_DASH);
 }
 // PlayerCustomizer::setStartingAttributes(shared_ptr<Player> by value, the callee releases it): sets the
 // class's stats, zeroes the affinity points, then applies Experienced (+1 point, -3 LUK) and the rest, and
@@ -2756,6 +2896,7 @@ static void __cdecl det_setStartAttr(void* player, void* ctrl) {
     }
     // A client's copy with Wandslinger as an extra pick: its slot wasn't known yet when its trees were built.
     if (p && player_has_bg(p, BG_WANDSLINGER)) wandslinger_tree(p, true);
+    if (p) bg_late_spells(p);
     release_shared_block(ctrl);                                                                   // ours
 }
 // The Blood shrine lambda branches on [[ebx]]'s entity type at +0x50. Only type 0 (Player)
@@ -3120,6 +3261,7 @@ static void bgx_host_publish() {
 }
 // A client: every slot's extras from the host's table (bgx_table_string's text). Returns a bit per slot
 // whose extras changed.
+static BgMask g_bgSlotsWas[BG_SLOTS];   // the table before the last one read (bg_drop_spells)
 static unsigned bgx_apply_table(const char* s) {
     BgMask slots[BG_SLOTS] = {};
     for (const char* p = s; *p; ) {
@@ -3139,6 +3281,7 @@ static unsigned bgx_apply_table(const char* s) {
     unsigned changed = 0;
     AcquireSRWLockShared(&g_bgLock);
     for (int i = 0; i < BG_SLOTS; i++) if (memcmp(&g_bgSlots[i], &slots[i], sizeof slots[i]) != 0) changed |= 1u << i;
+    memcpy(g_bgSlotsWas, g_bgSlots, sizeof g_bgSlotsWas);
     ReleaseSRWLockShared(&g_bgLock);
     for (int i = 0; i < BG_SLOTS; i++) bg_set_slot(i, slots[i]);
     g_bgSlotsDirty = false;                        // a client publishes nothing
@@ -4188,7 +4331,17 @@ static const uintptr_t RVA_USESKILL_SPEND   = 0x002d7f07;  // Player::useSkill: 
 static void *g_portalTierTramp = nullptr, *g_portalStartTramp = nullptr, *g_portalUseTramp = nullptr, *g_portalSpendTramp = nullptr;
 static uintptr_t g_portalBookRet = 0, g_portalStartOk = 0, g_portalUseOk = 0, g_portalUseEnd = 0, g_portalSpendSkip = 0;
 static bool portal_placed(const uint8_t* p) {
-    return *reinterpret_cast<void* const*>(p + OFF_PLAYER_PORTAL) || *reinterpret_cast<void* const*>(p + OFF_PLAYER_PORTALENT);
+    if (*reinterpret_cast<void* const*>(p + OFF_PLAYER_PORTAL) || *reinterpret_cast<void* const*>(p + OFF_PLAYER_PORTALENT)) return true;
+    // Only the server's copy has those two set. In a player's own game the portals are in the level (this runs on a Portal cast only).
+    const uint8_t* lvl = p[0xa2] ? *reinterpret_cast<const uint8_t* const*>(p + OFF_ENT_LEVEL) : nullptr;
+    void** const* vec = lvl ? *reinterpret_cast<void** const* const*>(lvl + OFF_LEVEL_ENTITIES) : nullptr;
+    for (void** it = vec ? vec[0] : nullptr; it && it < vec[1]; it += 2) {
+        const uint8_t* e = static_cast<const uint8_t*>(it[0]);
+        if (!e || *reinterpret_cast<const uintptr_t*>(e) != g_base + RVA_SPELLENTITY_VFT || *reinterpret_cast<const uint8_t* const*>(e + OFF_ENT_OWNER) != p) continue;
+        const int type = *reinterpret_cast<const int*>(e + OFF_ENT_SPELLTYPE);
+        if (type == SPELLTYPE_PORTAL || type == SPELLTYPE_PORTAL_ENTRANCE) return true;
+    }
+    return false;
 }
 // 0 = the game's own charge check, 1 = cast whatever the charges, 2 = no cast. forced: a Rod's cast, which skips the check.
 static int __cdecl portal_charge_check(const uint8_t* p, uint8_t* sk, int forced) {
@@ -4198,9 +4351,15 @@ static int __cdecl portal_charge_check(const uint8_t* p, uint8_t* sk, int forced
     if (portal_placed(p)) return 1;
     return forced && charges <= 0 ? 2 : 0;
 }
-// A client takes a charge for any Portal cast until the host's count arrives: not for the free ones.
-static int __cdecl portal_free_on_client(const uint8_t* p, const uint8_t* sk) {
-    return sk[2] == 17 && p[0xa2] && portal_placed(p);
+// In co-op the game counts your own charges in your own game and never looks at the host's count. It took one for the free casts too,
+// so the count you saw was at 0 long before the host's, and Portal went on working. Your own game takes none for Portal now, and
+// shows the host's count, which is in the state it sends of every player: the spell in hand and its charges (up to 255).
+static int __cdecl portal_free_on_client(const uint8_t* p, const uint8_t* sk) { return sk[2] == 17 && p[0xa2]; }
+static void portal_charges_in(const uint8_t* p, const uint8_t* st) {   // Player::setEntityState. +0xa1: your own player
+    if (st[0x2b] != 17 || !p[0xa1] || !p[0xa2]) return;
+    uint8_t* const* const* sv = reinterpret_cast<uint8_t* const* const*>(p + 0x87c);   // Player::skills
+    for (uint8_t* const* it = sv[0]; it && it < sv[1]; ++it)
+        if (*it && (*it)[2] == 17) *reinterpret_cast<int*>(*it + 0x714) = st[0x2c];
 }
 __declspec(naked) static void det_portalTier() {
     __asm {
@@ -4402,6 +4561,7 @@ static void bg_restat_slots(unsigned slots) {
         if (own) continue;
         const int luk = player_stats(p)[STAT_LUK];
         if (!player_has_bg(p, BG_WANDSLINGER)) wandslinger_tree(p, false);   // the old table gave it the Wand tree
+        bg_drop_spells(p, g_bgSlotsWas[slot]);
         det_setStartAttr(p, nullptr);   // no shared_ptr to hand over: the game's release skips a null one
         logmsg("[bgplus] slot %d's backgrounds changed: redid player=%p starting stats, LUK %d -> %d",
                slot, p, luk, player_stats(p)[STAT_LUK]);
@@ -5565,8 +5725,6 @@ static const ChallengeDef g_challenges[] = {
       "As a Knight with the Tinkerer background, bounce on your sword at the bottom of the Rift's abyss and get back up on a platform alive. No Death Protection. Singleplayer only." },
     { "tired_fingers", "Tired Fingers", "Kat-rystal", CP_SOLO,
       "Stay in the air for an hour. A custom world is fine. Singleplayer only." },
-    { "metamaster", "Metamaster", "Blue", CP_BOTH,
-      "Unlock all of Vagante's achievements." },
     { "pvp_mode", "PVP Mode", "MV", CP_MULTI,
       "Kill your teammates, however you like, then reach Lost Adventurer Phase 2. At least one teammate has to be killed on every level. A living player is 3 points, a skeleton 1, and an Illiterate starts at -3. Everyone has to be alive as a level starts, and nobody can go to the Lost Adventurer without a kill. The one with the most points gets this." },
     { "ping_pong", "Competitive Ping Pong", "Krau", CP_MULTI,
@@ -5594,11 +5752,11 @@ static const ChallengeDef g_challenges[] = {
     { "ashes_to_ashes", "Ashes to Ashes", "StarchyDanrick", CP_BOTH,
       "Die without leaving a corpse. Falling into the void, blinking into a wall and coming back as a skeleton don't count. In co-op, only the player who does it gets this, not the whole team." },
     { "cleric_crew", "Cleric Clean Up Crew", "StarchyDanrick", CP_MULTI,
-      "One of you is the cleric, the only one with the Death's Acolyte background. The first other player to hit them with a crate or barrel is the Exterminator, and scores 1 point each time a crate or pestilence kills the cleric. Only 2 crates per level count. The cleric scores 2 points for each level they live through, and loses 1 for any other death. Reach Lost Adventurer Phase 2. The one with the most points gets this, on a tie both do. The others shouldn't know! Requires 3 or 4 people." },
+      "One of you is the cleric, the only one with the Death's Acolyte background. The first other player to hit them with a pestilence explosion is the Exterminator, and scores 1 point each time theirs, or a crate, kills the cleric. A Wand of Pestilence's cloud explodes when it touches fire. The cleric scores 2 points for each level they live through, and loses 1 for any other death. It ends when the team holds all 4 rune orbs. The one with the most points gets this, on a tie both do. The others shouldn't know! Requires 3 or 4 people." },
     { "dwarven_fortress", "Dwarven Fortress", "arquiusGuy", CP_BOTH,
       "A relay for 4 people, in singleplayer. The first clears the Caves and gives the save file to the second, who clears the Forest, then the third the Catacombs, and the fourth the Rift and Lost Adventurer. Everyone needs V Ultra. The last one then finds vultra_dwarven_fortress.txt in their Vagante folder. The others get this by putting that file in theirs and opening this page." },
     { "loss", "Loss Challenge", "Max9999", CP_BOTH,
-      "Sort creatures or dug holes into a loss formation, with one and a pair on top and two pairs below. Creatures can be dead or alive, but the last one has to be a corpse. Holes have to be upright lines, only the last one lying. Nothing else can be in between." },
+      "Sort 7 creatures or blocks into a loss formation, with one and a pair on top and two pairs below. Creatures can be dead or alive, but the last one has to be a corpse. For blocks, remove the ground until 7 separate pieces are left, all upright except the last one, which lies flat. Nothing else can be in between." },
     { "nostalgia", "Nostalgia Challenge", "ddavidd", CP_BOTH,
       "Complete a challenge again at least 180 days after you first did. For the ones done before V Ultra kept dates, the days count from when it first saw them." },
     { "uefa", "UEFA Challenge", "StarchyDanrick", CP_MULTI,
@@ -5606,7 +5764,7 @@ static const ChallengeDef g_challenges[] = {
     { "da_wae", "U KNO DA WAE", "arquiusGuy", CP_SOLO,
       "Walk to the exit in one line, without entering any room of the minimap twice, on a level of each of the Caves, Forest, Catacombs and Rift. At least 3 rooms, no teleporting, and secret areas don't count. It can take several runs. Singleplayer only." },
     { "villain", "Villain Challenge", "Luantic", CP_MULTI,
-      "Join a group with the Illiterate background and make the door impossible to enter. Keep your character menu open in the lobby for 10 seconds while someone else stands at the door. Only the player who does it gets this, not the whole team." },
+      "With the Illiterate background, bomb the ground around the exit until none of your living teammates could reach the door with a normal jump. Extra jumps, climbing and grappling hooks don't count. Requires at least 2 people. Only the player whose bomb does it gets this, not the whole team." },
     { "deja_vu", "Deja vu", "WGzombie", CP_SOLO,
       "Collect all 4 rune orbs, then collect each one again after looping. You can't hold two of the same, so if you still have your old one, drop it first. Singleplayer only.", CS_LOOP_ONLY },
     // V Ultra's own (completed by chal_won and the blood count)
@@ -5680,6 +5838,8 @@ static const char* chal_req_note(int set) {   // the end of a card's description
          : set == CS_BOOMERANG ? " Requires Vanilla. The No Bows rule can be on too."
          : set == CS_BOOMERANG_EX ? " Requires Vanilla. The No Armor, No Weapons and No Bows rules can be on too." : "";
 }
+// Kept in the code but out of the game: no card, and can't be completed. Loss Challenge: too odd to explain on a card.
+static bool chal_hidden(int i) { return !strcmp(g_challenges[i].key, "loss"); }
 static bool chal_search_match(int i) {
     for (const char* w = g_chalSearch; *w; ) {
         const size_t n = strcspn(w, " ");
@@ -5692,6 +5852,7 @@ static bool chal_search_match(int i) {
 static void chal_filter_apply() {
     g_chalVisN = 0;
     for (int i = 0; i < N_CHALLENGES; i++) {
+        if (chal_hidden(i)) continue;
         if (g_chalHide[0] && g_chalDone[i]) continue;
         if (g_chalHide[1] && g_challenges[i].players == CP_MULTI) continue;
         if (g_chalHide[2] && g_challenges[i].players == CP_SOLO) continue;
@@ -5712,6 +5873,14 @@ static float chal_bar_h() { return chal_view_h() - CHAL_ROW_PAD; }              
 
 static void dynasty_check_file(const char* path);   // (batch 12, below)
 static int chal_first_done(int i, const char* path);
+static int g_boneTotal = 0;                       // The Bone Zone's points, of all runs: what its two cards show
+static int bones_saved(const char* path, int (&best)[BONE_BOSSES]) {   // each boss at its best so far, and their sum
+    int sum = 0; char key[8];
+    for (int b = 0; b < BONE_BOSSES; b++) { snprintf(key, sizeof(key), "b%d", b); best[b] = GetPrivateProfileIntA("bone_zone", key, 0, path); if (best[b] < 0 || best[b] > 6) best[b] = 0; sum += best[b]; }
+    return sum;
+}
+static const char* const WAE_AREAS[4] = { "Caves", "Forest", "Catacombs", "Rift" };
+static int g_waeZones = 0;                        // U KNO DA WAE's finished areas, a bit each: what its card shows
 static void chal_read_completed() {   // on opening the page, not per frame
     char path[MAX_PATH]; host_dir_file("vultra_challenges.ini", path);
     WritePrivateProfileStringA(nullptr, nullptr, nullptr, path);   // flush the Win ini cache
@@ -5720,6 +5889,9 @@ static void chal_read_completed() {   // on opening the page, not per frame
         g_chalDone[i] = GetPrivateProfileIntA("completed", g_challenges[i].key, 0, path) != 0;
         if (g_chalDone[i]) chal_first_done(i, path);
     }
+    int best[BONE_BOSSES]; g_boneTotal = bones_saved(path, best);
+    g_waeZones = 0;
+    for (int k = 0; k < 4; k++) { char key[8]; snprintf(key, sizeof(key), "zone%d", k); if (GetPrivateProfileIntA("da_wae", key, 0, path)) g_waeZones |= 1 << k; }
     for (int f = 0; f < N_CHAL_FILTERS; f++) g_chalHide[f] = GetPrivateProfileIntA("filters", CHAL_FILTER_KEYS[f], 0, path) != 0;
     chal_filter_apply();
 }
@@ -6164,7 +6336,6 @@ static const uint8_t CHAL_CARD_ICONS[][CHAL_ICONS_MAX] = {   // g_challenges ord
     { CI_ROGUE, CI_BG_WANTED, CI_BLINK_DAGGER, CI_GOLD, CI_CAMPFIRE },// The Great Cave Robbery
     { CI_KNIGHT, CI_BG_TINKERER, CI_SWORD },                   // Made in Abyss
     { CI_CHESTPLATE, CI_BOOTS },                               // Tired Fingers
-    { CI_LOST_ADV1, CI_LOST_ADV2, CI_KEY },                    // Metamaster
     { CI_KNIGHT, CI_SWORD, CI_ROGUE, CI_LOST_ADV2 },           // PVP Mode
     { CI_WILDLING, CI_BAT, CI_BAT },                           // Competitive Ping Pong
     { CI_BG_ASCETIC, CI_WAND_DIG, CI_BOMB },                   // Bitcoin Mining
@@ -6184,7 +6355,7 @@ static const uint8_t CHAL_CARD_ICONS[][CHAL_ICONS_MAX] = {   // g_challenges ord
     { CI_CAMPFIRE, CI_BG_EXPERIENCED },                        // Nostalgia Challenge
     { CI_WILDLING, CI_BG_TINKERER, CI_BAT },                   // UEFA Challenge
     { CI_BOOTS, CI_SCROLL },                                   // U KNO DA WAE
-    { CI_BG_ILLITERATE, CI_EVIL_MAGE },                        // Villain Challenge
+    { CI_BG_ILLITERATE, CI_BOMB, CI_EVIL_MAGE },               // Villain Challenge
     { CI_ORB1, CI_ORB2, CI_ORB3, CI_ORB4, CI_LOST_ADV2 },     // Deja vu
     { CI_WOODSMAN, CI_LOST_ADV1 }, { CI_WOODSMAN, CI_LOST_ADV2 },   // Lumberjack, Master Lumberjack
     { CI_WISP, CI_LOST_ADV2 },                                // Will-o'-the-Wisp
@@ -6371,6 +6542,8 @@ static int chal_wrap(const char* in, unsigned size, float maxW, char (&out)[CHAL
     }
     return lines;
 }
+static bool chal_is_wae(int i);                   // (below, by the challenges' numbers)
+static float g_chalLineH = 0.f;                   // one line of the list's text to the next
 static bool chal_texts_ready() {
     void* font = reinterpret_cast<void* (__cdecl*)()>(g_base + RVA_DEFAULT_FONT)();
     if (!font) return g_chalFont != nullptr;
@@ -6390,6 +6563,7 @@ static bool chal_texts_ready() {
     chal_text_build(one, "Ag", 8, 0, 0, 0);
     chal_text_build(two, "Ag\nAg", 8, 0, 0, 0);
     const float lineH = two.h - one.h > 0.f ? two.h - one.h : 10.f;
+    g_chalLineH = lineH * CHAL_TEXT_SCALE;
     reinterpret_cast<void (__thiscall*)(void*)>(g_base + RVA_TEXT_DTOR)(one.mem);
     reinterpret_cast<void (__thiscall*)(void*)>(g_base + RVA_TEXT_DTOR)(two.mem);
     chal_text_build(g_chalStatus[0], "Not completed", 8, 150, 150, 150);
@@ -6414,6 +6588,7 @@ static bool chal_texts_ready() {
         if (h < ih) h = ih;
         const float btns = CHAL_REQ_BTN_Y + CHAL_REQ_BTN_H + (chal_set_optional(set) ? CHAL_REQ_RULES_Y : 0.f);
         if (h < btns) h = btns;
+        if (chal_is_wae(i) && h < CHAL_NAME_H + 4 * g_chalLineH) h = CHAL_NAME_H + 4 * g_chalLineH;   // the count and up to 3 areas, under its status
         g_chalRowH[i] = std::ceil(h + CHAL_ROW_PAD);
     }
     for (int f = 0; f < N_CHAL_FILTERS; f++) {
@@ -6894,6 +7069,39 @@ static void chal_x_draw(void* target, float x, float y, float w, float h, int n,
 }
 typedef void (__fastcall *cfgDraw_t)(void* self, void* edx, void* target, int inGame);
 static cfgDraw_t g_cfgDrawTramp = nullptr;
+static int chal_bone_goal(int i);                 // (below, by the challenges' numbers)
+static ChalText& chal_bone_text(int which) {      // a Bone Zone card's score, built again when it or the font changed
+    static ChalText t[2]; static void* font = nullptr; static int built = -1;
+    if (font != g_chalFont || built != g_boneTotal) {
+        for (int k = 0; k < 2; k++) {
+            if (font) reinterpret_cast<void (__thiscall*)(void*)>(g_base + RVA_TEXT_DTOR)(t[k].mem);
+            const int goal = k ? BONE_GOAL_MASTER : BONE_GOAL_MAIN;
+            char s[32]; snprintf(s, sizeof(s), "%d/%d points", g_boneTotal, goal);
+            if (g_boneTotal >= goal) chal_text_build(t[k], s, 8, 110, 220, 120); else chal_text_build(t[k], s, 8, 240, 200, 90);
+            chal_text_scale(t[k], CHAL_TEXT_SCALE);
+        }
+        font = g_chalFont; built = g_boneTotal;
+    }
+    return t[which];
+}
+static void chal_wae_draw(void* target, float right, float y, bool done, float a) {   // U KNO DA WAE: how many areas are finished, and which. The texts are built once a font
+    static ChalText count[5], name[4]; static void* font = nullptr;
+    if (font != g_chalFont) {
+        const auto dtor = reinterpret_cast<void (__thiscall*)(void*)>(g_base + RVA_TEXT_DTOR);
+        for (int k = 0; k < 5; k++) {
+            char s[16]; snprintf(s, sizeof(s), "%d/4 areas", k);
+            if (font) dtor(count[k].mem);
+            if (k == 4) chal_text_build(count[k], s, 8, 110, 220, 120); else chal_text_build(count[k], s, 8, 240, 200, 90);
+            chal_text_scale(count[k], CHAL_TEXT_SCALE);
+        }
+        for (int k = 0; k < 4; k++) { if (font) dtor(name[k].mem); chal_text_build(name[k], WAE_AREAS[k], 8, 110, 220, 120); chal_text_scale(name[k], CHAL_TEXT_SCALE); }
+        font = g_chalFont;
+    }
+    int n = 0; for (int k = 0; k < 4; k++) n += g_waeZones >> k & 1;
+    if (done) n = 4;   // finishing it clears the areas, to do it again
+    chal_text_draw(count[n], target, right - count[n].w, y, a);
+    if (!done) for (int k = 0; k < 4; k++) if (g_waeZones >> k & 1) { y += g_chalLineH; chal_text_draw(name[k], target, right - name[k].w, y, a); }
+}
 static float cfg_fade(const uint8_t* g) {   // the menu's fade, as ConfigGui::draw works it out: closing, opening, then a page change
     float a = 1.f;
     const int out = *reinterpret_cast<const int*>(g + OFF_CFG_FADE_OUT), in = *reinterpret_cast<const int*>(g + OFF_CFG_FADE_IN);
@@ -6971,6 +7179,8 @@ static void __fastcall det_cfgDraw(void* self, void* edx, void* target, int inGa
         chal_text_draw(g_chalName[i], target, left, y, a);
         if (g_challenges[i].poster) chal_text_draw(g_chalBy[i], target, std::floor(left + g_chalName[i].w + 4.f), y, a);
         chal_text_draw(st, target, right - st.w, y, a);
+        if (const int goal = chal_bone_goal(i)) { ChalText& pts = chal_bone_text(goal == BONE_GOAL_MASTER); chal_text_draw(pts, target, right - pts.w, y + CHAL_NAME_H, a); }
+        if (chal_is_wae(i)) chal_wae_draw(target, right, y + CHAL_NAME_H, g_chalDone[i], a);
         chal_text_draw(g_chalDesc[i], target, left, y + CHAL_NAME_H, a);
         {   // the icons, bottoms lined up, ending a gap before the status column
             const float ih = chal_icons_h(i);
@@ -7021,9 +7231,10 @@ static const float     TOAST_MARGIN = 6.f, TOAST_PAD = 4.f, TOAST_H = 28.f, TOAS
 static const int       TOAST_MAX = 5;
 static const int       TOAST_CHEATS_SHIFT = 9;   // in a queued challenge index: the cheats (done, but not recorded), as chal_toast_slot packs them
 static const int       TOAST_AGAIN = 1 << 18;    // the same: it was already done before (above the cheats' 9 bits)
+static const int       TOAST_AREA_SHIFT = 19, TOAST_AREAS_SHIFT = 21;   // the same: one area of U KNO DA WAE is finished (which, 2 bits), and how many now (1 to 3, else 0)
 static int   g_toastQueue[16];
 static int   g_toastHead = 0, g_toastCount = 0;   // queued, not yet shown
-struct Toast { int chal; unsigned cheats; bool again; DWORD start; float slot; };   // slot: where it is drawn, in rows from the top (eases to its index)
+struct Toast { int chal; unsigned cheats; bool again; int area, areas; DWORD start; float slot; };   // slot: where it is drawn, in rows from the top (eases to its index)
 static Toast g_toasts[TOAST_MAX];
 static int   g_toastShown = 0;
 
@@ -7032,6 +7243,17 @@ static void toast_push(int chal) {
     if (g_toastCount >= cap) return;
     g_toastQueue[(g_toastHead + g_toastCount) % cap] = chal;
     g_toastCount++;
+}
+static ChalText& toast_area_head(int area, int areas) {   // "Forest, 2/4 areas". Built the first time it shows, and again when the font changed
+    static ChalText t[4][3]; static void* font[4][3] = {};
+    ChalText& c = t[area][areas - 1]; void*& f = font[area][areas - 1];
+    if (f != g_chalFont) {
+        if (f) reinterpret_cast<void (__thiscall*)(void*)>(g_base + RVA_TEXT_DTOR)(c.mem);
+        char s[32]; snprintf(s, sizeof(s), "%s, %d/4 areas", WAE_AREAS[area], areas);
+        chal_text_build(c, s, 8, 110, 220, 120);
+        f = g_chalFont;
+    }
+    return c;
 }
 typedef void (__thiscall *rtSetView_t)(void* target, const void* view);
 static void __cdecl toast_draw(void* target, uint8_t* client) {
@@ -7048,6 +7270,7 @@ static void __cdecl toast_draw(void* target, uint8_t* client) {
         t.chal = g_toastQueue[g_toastHead] & ((1 << TOAST_CHEATS_SHIFT) - 1);
         t.cheats = chal_toast_slot_mask((unsigned)g_toastQueue[g_toastHead] >> TOAST_CHEATS_SHIFT);
         t.again = (g_toastQueue[g_toastHead] & TOAST_AGAIN) != 0;
+        t.area = g_toastQueue[g_toastHead] >> TOAST_AREA_SHIFT & 3; t.areas = g_toastQueue[g_toastHead] >> TOAST_AREAS_SHIFT & 3;
         t.start = now;
         t.slot = (float)g_toastShown;
         g_toastShown++;
@@ -7073,7 +7296,7 @@ static void __cdecl toast_draw(void* target, uint8_t* client) {
         else if (t > TOAST_IN_MS + TOAST_HOLD_MS) a = 1.f - (float)(t - TOAST_IN_MS - TOAST_HOLD_MS) / TOAST_OUT_MS;
         if (a < 0.f) a = 0.f;
         ChalText& name = g_chalToastName[to.chal];
-        ChalText& head = to.cheats ? chal_toast_cheated_head(to.cheats) : to.again ? g_chalToastAgainHead : g_chalToastHead;
+        ChalText& head = to.areas ? toast_area_head(to.area, to.areas) : to.cheats ? chal_toast_cheated_head(to.cheats) : to.again ? g_chalToastAgainHead : g_chalToastHead;
         const float w = std::floor((head.w > name.w ? head.w : name.w) + TOAST_PAD * 2.f);
         const float x = std::floor(right - w + (1.f - slide) * (w + TOAST_MARGIN));
         const float y = std::floor(top + to.slot * (TOAST_H + 2.f + TOAST_GAP));
@@ -7114,7 +7337,8 @@ static const float VM_BTN_X = 1.f, VM_BTN_Y = 11.f, VM_BTN = 14.f;
 static const float VM_X = 1.f, VM_Y = 26.f, VM_W_DEF = 330.f, VM_H_DEF = 270.f, VM_BOTTOM_GAP = 44.f;   // until it is resized. The gap: the player's HUD
 static const float VM_W_MIN = 250.f, VM_H_MIN = 130.f, VM_CORNER = 12.f;   // the right corners drag to resize it: the top one its width, the bottom one both
 static const float VM_FOLD_MS = 160.f;
-static const float VM_VERSION_X = 38.f, VM_VERSION_Y = 0.f;   // on the game's version line, after it: "1.10.1 en" ends at 32
+static const float VM_VERSION_GAP = 6.f, VM_VERSION_Y = 0.f;   // on the game's version line, after it
+static float g_vmGameVersionEnd = 32.f;   // where that ends (det_gameVersionLang): "1.10.1 en" at 32, "1.10.1 Online en" further on
 static const float VM_VERSION_ALPHA = 20.5f / 255.f;   // white at 20 of 255, as GameGui::drawGameVersion
 static const float VM_BOT_X = 10.f, VM_BOT_UP = 28.f, VM_BOT_W = 98.f, VM_BOT_H = 20.f, VM_BOT_GAP = 4.f;   // the two reset buttons, from the panel's left and bottom
 static bool  g_vmOpen = true;                   // [menu] open in vultra_challenges.ini. Not there yet (just installed): folded down, so it gets seen
@@ -7330,13 +7554,14 @@ static const VmItem VM_ITEMS[] = {
     VM_CHECK("host_settings_sync", 0),
     VM_SEC("COSMETIC"),
     VM_CHECK("clear_broken_tile_art", 0), VM_CHECK("unique_spell_books", 0),
+    VM_CHECK("toast_completed_again", 0), VM_CHECK("toast_not_recorded", 0),
     VM_SEC("BALANCE CHANGES"),
     VM_CHECK("save_void_items", 0),
     VM_SEC("QUALITY OF LIFE"),
     VM_CHECK("keep_enchants_at_campfire", 0), VM_CHECK("fix_spirits", 0), VM_CHECK("fix_campfire_revive", 0),
     VM_CHECK("fix_campfire_teleport", 0), VM_CHECK("fix_bow_aim", 0), VM_CHECK("fix_rock_worm", 0),
     VM_CHECK("fix_plant_death", 0), VM_CHECK("fix_flying_bosses", 0), VM_CHECK("fix_flooded_teleporters", 0),
-    VM_CHECK("fix_load_menu", 0),
+    VM_CHECK("fix_load_menu", 0), VM_CHECK("fix_stat_update", 0), VM_CHECK("ask_ascetic_vow", 0),
     VM_SEC("RESTRICTIONS"),   // ([challenges] in the ini. Not called that here, as the main menu has a Challenges page)
     VM_NOTE("Extra rules that make a run harder. Mix and match."),
     VM_HALF("no_equip_equipment"), VM_HALF("no_equip_items"), VM_HALF("weapons_start_unequipped"), VM_HALF("no_starting_items"),
@@ -7485,8 +7710,8 @@ static void vm_docs_load() {
     logmsg("[menu] %d of %d settings found in the shipped vultramod.ini", found, want);
 }
 static bool vm_hosts() { return g_cfgOvrActive || g_cfgVanilla; }   // playing with a host's settings
-static bool vm_own(const VmState& s) { return s.sec == "cosmetic" || s.sec == "random_backgrounds"; }   // the player's own, whoever hosts
-static bool vm_reset_keeps(int i) { return g_vmS[i].sec == "cosmetic" || !strcmp(VM_ITEMS[i].key, "keep_enchants_at_campfire") || !strcmp(VM_ITEMS[i].key, "fix_spirits") || !strcmp(VM_ITEMS[i].key, "fix_campfire_revive") || !strcmp(VM_ITEMS[i].key, "fix_campfire_teleport") || !strcmp(VM_ITEMS[i].key, "fix_bow_aim") || !strcmp(VM_ITEMS[i].key, "fix_rock_worm") || !strcmp(VM_ITEMS[i].key, "fix_plant_death") || !strcmp(VM_ITEMS[i].key, "fix_flying_bosses") || !strcmp(VM_ITEMS[i].key, "fix_flooded_teleporters") || !strcmp(VM_ITEMS[i].key, "fix_load_menu"); }   // neither reset touches these
+static bool vm_own(const VmState& s) { return s.sec == "cosmetic" || s.sec == "random_backgrounds" || !strcmp(VM_ITEMS[&s - g_vmS].key, "fix_stat_update") || !strcmp(VM_ITEMS[&s - g_vmS].key, "ask_ascetic_vow"); }   // the player's own, whoever hosts
+static bool vm_reset_keeps(int i) { return g_vmS[i].sec == "cosmetic" || !strcmp(VM_ITEMS[i].key, "keep_enchants_at_campfire") || !strcmp(VM_ITEMS[i].key, "fix_spirits") || !strcmp(VM_ITEMS[i].key, "fix_campfire_revive") || !strcmp(VM_ITEMS[i].key, "fix_campfire_teleport") || !strcmp(VM_ITEMS[i].key, "fix_bow_aim") || !strcmp(VM_ITEMS[i].key, "fix_rock_worm") || !strcmp(VM_ITEMS[i].key, "fix_plant_death") || !strcmp(VM_ITEMS[i].key, "fix_flying_bosses") || !strcmp(VM_ITEMS[i].key, "fix_flooded_teleporters") || !strcmp(VM_ITEMS[i].key, "fix_load_menu") || !strcmp(VM_ITEMS[i].key, "fix_stat_update") || !strcmp(VM_ITEMS[i].key, "ask_ascetic_vow"); }   // neither reset touches these
 static bool g_vmOffDefaults = false;   // a setting that Reset Mod Defaults changes isn't at the mod's default (other spells are fine, if there are enough for the modded challenges)
 static void vm_values_refresh() {   // the settings were read again (g_cfgGen), or the menu was opened
     AcquireSRWLockShared(&g_cfgLock);
@@ -8866,7 +9091,16 @@ static void vm_size(const float* view, const float* m, bool mouse) {   // the pa
     g_vmFull = h;
 }
 static void vm_version_draw(void* target, float left, float top) {   // from the view's corner
-    chal_text_draw(g_vmVersion, target, left + VM_VERSION_X, top + VM_VERSION_Y, VM_VERSION_ALPHA);
+    chal_text_draw(g_vmVersion, target, left + g_vmGameVersionEnd + VM_VERSION_GAP, top + VM_VERSION_Y, VM_VERSION_ALPHA);
+}
+// GameGui::drawGameVersion's second draw: the language after the version (and " Online"), so its right edge is where the game's
+// line ends. It is made again each frame by the game, for this same draw, so the bounds are worked out anyway.
+static void __fastcall det_gameVersionLang(void* target, void*, const void* text, const void* states) {
+    float b[4];   // sf::FloatRect: left, top, width, height
+    reinterpret_cast<float* (__thiscall*)(const void*, float*)>(g_base + RVA_TEXT_BOUNDS)(text, b);
+    const uint8_t* t = static_cast<const uint8_t*>(text) + 4;   // sf::Transformable: position +0xc, scale +0x18
+    g_vmGameVersionEnd = std::ceil(*reinterpret_cast<const float*>(t + 0xc) + (b[0] + b[2]) * *reinterpret_cast<const float*>(t + 0x18));
+    reinterpret_cast<void (__thiscall*)(void*, const void*, const void*)>(g_base + RVA_RT_DRAW)(target, text, states);
 }
 static void vm_run_version_draw(void* target, uint8_t* client) {   // a run: only the version text, so screenshots show it
     const uint8_t* title = *reinterpret_cast<const uint8_t* const*>(client + OFF_CLIENT_MAIN_MENU);
@@ -9059,6 +9293,7 @@ static void install_menu() {
     logmsg("[menu] main menu draw %s", memcmp(at, end, sizeof(end)) == 0 && patch_jmp(at, (void*)&det_drawEnd) ? "installed" : "FAILED");
     const uint8_t pro[6] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8};   // push ebp; mov ebp,esp; and esp,-8
     g_mouseActionTramp = reinterpret_cast<clientMouse_t>(install_detour(RVA_CLIENT_MOUSE_ACTION, (void*)&det_mouseAction, 6, pro, 6));
+    if (!redirect_call(0x001ceee6, g_base + RVA_RT_DRAW, (void*)&det_gameVersionLang)) logmsg("[menu] version text: the game's isn't measured");
     logmsg("[menu] click hook %s", g_mouseActionTramp ? "installed" : "FAILED");
     logmsg("[menu] controller %s", redirect_call(0x00150edb, g_base + 0x001fc4e0, (void*)&det_inputStep) ? "installed" : "FAILED");
 }
@@ -9275,7 +9510,7 @@ static const ChalRule g_chalRules[N_CHALLENGES] = {
     { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },
     { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },
     { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },
-    { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },   // Steep to Metamaster (chal_won_more, chal_more_look, chal_place_look, deeds_settle)
+    { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },   // Steep to Tired Fingers (chal_won_more, chal_more_look, chal_place_look, deeds_settle)
     { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },   // PVP Mode to Ashes to Ashes (deeds_settle,
     { CW_META,     0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },                       // bones_settle, chal_lap_look, chal_ashes_look)
     { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 }, { CW_META, 0, 1 },   // batch 12's
@@ -9320,11 +9555,13 @@ static const int CHAL_STEEP = 200, CHAL_NORMAL = 201, CHAL_WILD = 202, CHAL_DERA
                  CHAL_MICE = 207, CHAL_BLIND_BAT = 208, CHAL_GAMEBOY = 209, CHAL_DARKEST = 210, CHAL_IDOL = 211, CHAL_SCREENSHOT = 212,
                  CHAL_GUILDS = 213, CHAL_GUILDS_HARD = 214, CHAL_PLANETS = 215, CHAL_ANTIQUES = 216, CHAL_BOULDERS = 217, CHAL_PREVENT = 218,
                  CHAL_FISHMAN_OUT = 219, CHAL_FISH_OUT = 220, CHAL_PETA = 221, CHAL_DOG_DEAD = 222, CHAL_TACTICAL = 223, CHAL_PESTILENCE = 224,
-                 CHAL_PHASE = 225, CHAL_ROBBERY = 226, CHAL_ABYSS = 227, CHAL_TIRED = 228, CHAL_METAMASTER = 229;
-static const int CHAL_PVP = 230, CHAL_PING_PONG = 231, CHAL_BITCOIN = 232, CHAL_POOL_BOY = 233, CHAL_POOLS_CLOSED = 234, CHAL_WARS = 235, CHAL_RELATION = 236,
-                 CHAL_THIEF = 237, CHAL_INEQUALIS = 238, CHAL_BONES = 239, CHAL_BONES_MASTER = 240, CHAL_LAPS = 241, CHAL_ASHES = 242;
-static const int CHAL_CLERIC = 243, CHAL_DWARVEN = 244, CHAL_LOSS = 245, CHAL_NOSTALGIA = 246, CHAL_UEFA = 247, CHAL_DA_WAE = 248, CHAL_VILLAIN = 249, CHAL_DEJA_VU = 250;
-static const int CHAL_WOODS_WIN = 251, CHAL_WOODS_HARD = 252, CHAL_WISP_HARD = 253, CHAL_LOOP_HARD = 254, CHAL_BLOODY = 255, CHAL_RULES_FIRST = 256;
+                 CHAL_PHASE = 225, CHAL_ROBBERY = 226, CHAL_ABYSS = 227, CHAL_TIRED = 228;
+static const int CHAL_PVP = 229, CHAL_PING_PONG = 230, CHAL_BITCOIN = 231, CHAL_POOL_BOY = 232, CHAL_POOLS_CLOSED = 233, CHAL_WARS = 234, CHAL_RELATION = 235,
+                 CHAL_THIEF = 236, CHAL_INEQUALIS = 237, CHAL_BONES = 238, CHAL_BONES_MASTER = 239, CHAL_LAPS = 240, CHAL_ASHES = 241;
+static int chal_bone_goal(int i) { return i == CHAL_BONES ? BONE_GOAL_MAIN : i == CHAL_BONES_MASTER ? BONE_GOAL_MASTER : 0; }
+static const int CHAL_CLERIC = 242, CHAL_DWARVEN = 243, CHAL_LOSS = 244, CHAL_NOSTALGIA = 245, CHAL_UEFA = 246, CHAL_DA_WAE = 247, CHAL_VILLAIN = 248, CHAL_DEJA_VU = 249;
+static bool chal_is_wae(int i) { return i == CHAL_DA_WAE; }
+static const int CHAL_WOODS_WIN = 250, CHAL_WOODS_HARD = 251, CHAL_WISP_HARD = 252, CHAL_LOOP_HARD = 253, CHAL_BLOODY = 254, CHAL_RULES_FIRST = 255;
 static_assert(N_CHALLENGES <= 1 << TOAST_CHEATS_SHIFT, "a toast's index has room for them");
 static_assert(N_CHALLENGES == CHAL_RULES_FIRST + N_CS_RULES, "the CHAL_ indexes follow g_challenges");
 static void* g_chalLevel = nullptr;
@@ -9385,7 +9622,7 @@ static bool chal_find_arena(const uint8_t* lvl, const uint8_t* boss) {
 static int g_chalVisit = 1;                        // counts levels entered
 static int g_batQuestRun = 0;                      // the run Eyebat Master Quest was last done in (Can't find friends)
 static int g_chalShownIn[N_CHALLENGES] = {};       // the visit (or run) its toast last showed in
-// The toast shows every time a challenge is done, in orange when it already was (Metamaster only the first time). once: the visit or run it can only be done
+// The toast shows every time a challenge is done, in orange when it already was. once: the visit or run it can only be done
 // once in (0: each call is a new time). True when it counts (not a cheated run).
 static bool chal_complete(int i, const char* path, int once);
 static void toast_push(int chal);
@@ -9401,23 +9638,24 @@ static int chal_first_done(int i, const char* path) {   // that day, today if no
 }
 static int g_firstRun = 0, g_firstChal = -1;       // Challenged: the first of the board's done in that run
 static bool chal_complete(int i, const char* path, int once) {
+    if (chal_hidden(i)) return false;
     if (once && g_chalShownIn[i] == once) return false;
     g_chalShownIn[i] = once;
     const int set = g_challenges[i].set;
     if (!chal_party_ok(set)) chal_cheat(CHEAT_SETTINGS << set, "a character its challenges don't allow");   // a continued save too
     if (const unsigned cheats = chal_run_cheats(set)) {   // done, but not recorded: the toast says so
-        toast_push(i | (int)(chal_toast_slot(cheats) << TOAST_CHEATS_SHIFT));
+        if (g_toastCheated) toast_push(i | (int)(chal_toast_slot(cheats) << TOAST_CHEATS_SHIFT));
         logmsg("[chal] completed, not recorded (0x%x): %s", cheats, g_challenges[i].key);
         return false;
     }
     const bool again = GetPrivateProfileIntA("completed", g_challenges[i].key, 0, path) != 0;
     if (!again) WritePrivateProfileStringA("completed", g_challenges[i].key, "1", path);
     g_chalDone[i] = true;
-    toast_push(again ? i | TOAST_AGAIN : i);
+    if (!again || g_toastAgain) toast_push(again ? i | TOAST_AGAIN : i);
     logmsg("[chal] completed%s: %s", again ? " again" : "", g_challenges[i].key);
     if (chal_today() - chal_first_done(i, path) >= NOSTALGIA_DAYS && again && i != CHAL_NOSTALGIA && i != CHAL_CHALLENGED && i != CHAL_HIGH_PRIEST) chal_complete(CHAL_NOSTALGIA, path, 0);
     // Challenged: two different ones of the board's in a run, without the ones completing others gives
-    if ((set == CS_VANILLA || chal_set_optional(set)) && i != CHAL_CHALLENGED && i != CHAL_HIGH_PRIEST && i != CHAL_GREY_POT && i != CHAL_MORE_MAGE && i != CHAL_IMMUNE && i != CHAL_METAMASTER && i != CHAL_NOSTALGIA) {
+    if ((set == CS_VANILLA || chal_set_optional(set)) && i != CHAL_CHALLENGED && i != CHAL_HIGH_PRIEST && i != CHAL_GREY_POT && i != CHAL_MORE_MAGE && i != CHAL_IMMUNE && i != CHAL_NOSTALGIA) {
         if (g_firstRun != g_chalRun) { g_firstRun = g_chalRun; g_firstChal = i; }
         else if (g_firstChal != i) chal_complete(CHAL_CHALLENGED, path, g_chalRun);
     }
@@ -11160,22 +11398,6 @@ static void chal_fast_look() {
         if (!saved) { char path[MAX_PATH]; host_dir_file("vultra_challenges.ini", path); chal_complete(CHAL_ABYSS, path, g_chalVisit); }
     }
 }
-static bool chal_all_achieved() {   // Achievement_t[44], its m_bAchieved
-    for (int k = 0; k < 44; k++) if (!reinterpret_cast<const uint8_t*>(g_base + 0x0077c4d0)[k * 0x190 + 0x188]) return false;
-    return true;
-}
-static void chal_metamaster() {   // once ever: the achievements stay unlocked, so every start of the game sees them again
-    const int set = g_challenges[CHAL_METAMASTER].set;
-    if (chal_run_cheats(set) || !chal_party_ok(set)) return;   // can't be recorded in this run: wait for one where it can, without a red toast
-    char path[MAX_PATH]; host_dir_file("vultra_challenges.ini", path);
-    if (GetPrivateProfileIntA("completed", g_challenges[CHAL_METAMASTER].key, 0, path)) g_chalDone[CHAL_METAMASTER] = true;   // (g_chalDone is only read as the Challenges page opens)
-    else chal_complete(CHAL_METAMASTER, path, 0);
-}
-static void chal_achievements() {   // Metamaster, every 5 s
-    if (g_chalDone[CHAL_METAMASTER]) return;
-    const uint8_t* stats = *reinterpret_cast<const uint8_t* const*>(g_base + 0x0078f378);   // Stats::achievements, m_bStatsValid
-    if (stats && stats[0x4d] && chal_all_achieved()) chal_metamaster();
-}
 static void chal_more_look(const uint8_t* const* ps, int n, int f, bool camp) {   // once a second, from chal_run_look
     if (n > g_runMost) g_runMost = n;
     if (f == 1 && n > g_cavesMost) g_cavesMost = n;
@@ -11519,7 +11741,7 @@ static const int DEED_CARD[DEED_CARDS] = { CHAL_BEHEMOTH, CHAL_SENDER, CHAL_BLIN
     CHAL_CHAMPION, CHAL_HERESY, CHAL_HERESY_EX, CHAL_HOT_TUB,
     CHAL_DOG_DEAD, CHAL_PESTILENCE, CHAL_PHASE };
 static const int DEED_CARD_PLUS[DEED_COUNT - DEED_PLUS] = { CHAL_PVP, CHAL_PING_PONG, CHAL_BITCOIN, CHAL_POOL_BOY, CHAL_POOLS_CLOSED, CHAL_WARS, CHAL_RELATION, CHAL_THIEF, CHAL_INEQUALIS,
-    CHAL_LOSS, CHAL_CLERIC, CHAL_UEFA };
+    CHAL_LOSS, CHAL_CLERIC, CHAL_UEFA, CHAL_VILLAIN };
 static void deeds_settle() {
     const uint8_t* ps[8]; const int n = chal_players(ps, 8);
     if (!n) { g_deedDirty = 1; return; }
@@ -11549,7 +11771,6 @@ static void chal_lap_look(const uint8_t* lvl);
 static bool g_dynastyLoaded = false;             // a save was just loaded: the next level to begin isn't the end of one (Dwarven Fortress)
 static void batch12_moved(int was, bool wasCamp, int f, bool camp);
 static void uefa_tick(const uint8_t* ge);
-static void chal_villain_look(const uint8_t* lvl);
 static void chal_wae_look(const uint8_t* lvl, int f);
 // Per frame, from chal_run_tick: a few compares. camp: the campfire between levels.
 static void chal_win_tick(void* lvl, int f, bool camp) {
@@ -11602,7 +11823,6 @@ static void chal_win_tick(void* lvl, int f, bool camp) {
     if (g_bonesDirty && InterlockedExchange(&g_bonesDirty, 0)) bones_settle();
     if (lvl && !camp && f > 0 && f <= 3 && g_chalFrames % 5 == 0 && static_cast<const uint8_t*>(lvl)[0xb1]) chal_lap_look(static_cast<const uint8_t*>(lvl));   // the Ruins only
     if (lvl && !camp && f > 0 && f <= CHAL_LAST_FLOOR && g_chalFrames % 5 == 0 && !static_cast<const uint8_t*>(lvl)[0xb1]) chal_wae_look(static_cast<const uint8_t*>(lvl), f);
-    if (lvl && f == 0 && g_chalFrames % 30 == 0 && static_cast<const uint8_t*>(g_ge)[OFF_GE_LOBBY]) chal_villain_look(static_cast<const uint8_t*>(lvl));
     if (lvl && f >= 4 && f <= 6 && deed_ge() == g_ge) uefa_tick(static_cast<const uint8_t*>(g_ge));
     // Noisy Neighbor: Client::stepMusic's state, 1 while a boss's music plays. A fight can be over between two looks, so it is read each frame
     if (lvl && f > 0 && f <= CHAL_LAST_FLOOR && *reinterpret_cast<const int*>(static_cast<const uint8_t*>(g_ge) - OFF_CLIENT_GE + 0x1e04) == 1) g_runMusic = true;
@@ -11702,7 +11922,7 @@ static void challenge_tick() {
     if (!g_ge) return;
     chal_fast_look();
     static int keyWait = 0;
-    if (++keyWait >= 300) { keyWait = 0; chal_achievements(); chal_check_keys(); chal_check_characters(); chal_check_team(); chal_level_look(); }
+    if (++keyWait >= 300) { keyWait = 0; chal_check_keys(); chal_check_characters(); chal_check_team(); chal_level_look(); }
     static int charmWait = 0;
     if (g_chalCharmKnown && ++charmWait >= 60) { charmWait = 0; chal_check_charmed(); }
     static int luckWait = 0;
@@ -13497,15 +13717,19 @@ static void install_campRevive() {
 
 // ---- Teleports that end under the campfire ------------------------------------------------------------------
 // The game's own bug: Level::getRandomEmptyLocation (chaos, the Teleport scroll) wants a solid tile underneath, and below the
-// map counts as solid. Two campfires are open at the bottom (the sky one, and the one after the 9th floor), so it also picks
+// map counts as solid. The campfires from the first sky one (after floor 8's branch level) on are open at the bottom, so it also picks
 // their bottom row, which nothing leads out of. A player there falls out of the map, and Player::step puts one who is in a wall
 // or out of bounds at a campfire back at the last safe spot (+0xb6c). But on the first step after a jump they still count as
 // on the ground if they were before it, so the spot they jumped to is noted as safe, and they fall and go back to it for good.
-// Here spots under the campfire's floor (the row of its exit) aren't picked, are never noted, and nobody is put back to one.
-static const size_t OFF_LVL_INTERMISSION = 0x4, OFF_LVL_INTRO = 0x6, OFF_LVL_ENTRANCES = 0xf0, OFF_LVL_EXIT_Y = 0x100;
+// Here spots under the campfire's floor (the ground below its exit) aren't picked, are never noted, and nobody is put back to one.
+// The exit's own row isn't enough: at the first sky campfire (type 13) the ground is a tile lower than at the others.
+static const size_t OFF_LVL_INTERMISSION = 0x4, OFF_LVL_INTRO = 0x6, OFF_LVL_ENTRANCES = 0xf0, OFF_LVL_EXIT_X = 0xfc, OFF_LVL_EXIT_Y = 0x100;
 static const size_t OFF_PLR_SAFE_X = 0xb6c, OFF_PLR_SAFE_Y = 0xb70;
 static bool under_campfire(const uint8_t* lvl, float y) {   // y: a height inside the player, in px
-    return y >= (*reinterpret_cast<const int*>(lvl + OFF_LVL_EXIT_Y) + 1) * 16.f;
+    const int x = *reinterpret_cast<const int*>(lvl + OFF_LVL_EXIT_X), h = *reinterpret_cast<const int*>(lvl + OFF_LEVEL_H);
+    int floor = *reinterpret_cast<const int*>(lvl + OFF_LVL_EXIT_Y) + 1;
+    while (floor < h && !reinterpret_cast<bool (__thiscall*)(const void*, int, int)>(g_base + 0x0024b1b0)(lvl, x, floor)) floor++;   // Level::isSolid
+    return y >= floor * 16.f;
 }
 static bool fix_teleports_in(const uint8_t* lvl) { return g_fixCampTeleport && lvl && lvl[OFF_LVL_INTERMISSION] && !lvl[OFF_LVL_INTRO]; }
 typedef float* (__fastcall *randomSpot_t)(uint8_t*, void*, float*, int);
@@ -14394,7 +14618,7 @@ static void shadow_blast_forget_net(const void* spell);
 static const DWORD BOMB_BLAST_LIFE_MS = 2000;
 static const uintptr_t RVA_SPELLENTITY_VTABLE = 0x0071ef58;   // SpellEntity::`vftable'
 // cx/cy: where the bomb went off (the centre of the bomb, or of the blast for a net copy), for its push.
-static struct BombBlast { const void* spell; const void* thrower; bool spares, fromNet; DWORD at; float cx, cy; } g_bombBlasts[16];
+static struct BombBlast { const void* spell; const void* thrower; bool spares, fromNet; DWORD at; float cx, cy; bool pest; } g_bombBlasts[16];   // pest: a pestilence cloud lit by fire, not a bomb
 static int g_bombBlastNext = 0;
 static BombBlast* bomb_blast_entry(const void* spell) {
     if (!spell || *static_cast<const uintptr_t*>(spell) != g_base + RVA_SPELLENTITY_VTABLE) return nullptr;
@@ -14407,7 +14631,7 @@ static float ent_cy(const void* e) { const uint8_t* p = static_cast<const uint8_
 static void bomb_blast_record(const void* spell, const void* thrower, bool spares, bool fromNet, float cx, float cy) {
     BombBlast* b = bomb_blast_entry(spell);
     if (!b) { b = &g_bombBlasts[g_bombBlastNext]; g_bombBlastNext = (g_bombBlastNext + 1) % 16; }
-    *b = { spell, thrower, spares, fromNet, GetTickCount(), cx, cy };
+    *b = { spell, thrower, spares, fromNet, GetTickCount(), cx, cy, false };
 }
 // A bomb going off makes two spells (Projectile::kill, bomb case at 0x32eb28): the explosion (SPELL_EXPLOSION,
 // the damage) and, at the bomb's centre, a SPELL_PUSH (faction 2, its caster the thrower) that shoves every
@@ -14435,6 +14659,7 @@ static void bomber_on_explosion(const uint8_t* proj, uint8_t* spell) {
     const bool incendiary = bomber_level_of(thrower) >= 3;
     if (g_chaosMarks) chaos_pass(proj, spell);                             // a chaos effect's bomb: its blast too
     bomb_blast_record(spell, thrower, incendiary, false, ent_cx(proj), ent_cy(proj));
+    if (proj[0x1f8] == 25 || proj[0x1f8] == 26) if (BombBlast* b = bomb_blast_entry(spell)) b->pest = true;
     if (!incendiary) return;
     // Level 3: 30% wider blast (the explosion's box, Entity w/h at +0xc0/+0xc4, grown around its centre)
     // and fire: everything the blast hurts is set burning in det_unitHurt (explosions don't feed the spell's
@@ -15173,8 +15398,8 @@ static void bones_settle() {   // the game's own thread: each boss at its best, 
     if (!n) { g_bonesDirty = 1; return; }
     static const int POINTS[5] = { 0, 1, 2, 3, 6 };   // x2 without damage taken, x3 in hard mode
     char path[MAX_PATH], key[8], v[8]; host_dir_file("vultra_challenges.ini", path);
-    int was = 0, now = 0; bool fresh = false;
-    int best[BONE_BOSSES]; for (int b = 0; b < BONE_BOSSES; b++) { snprintf(key, sizeof(key), "b%d", b); best[b] = GetPrivateProfileIntA("bone_zone", key, 0, path); if (best[b] < 0 || best[b] > 6) best[b] = 0; was += best[b]; }
+    int now = 0; bool fresh = false;
+    int best[BONE_BOSSES]; const int was = bones_saved(path, best);
     for (int k = 0; k < n; k++) {
         if (!chal_own_player(ps[k])) continue;
         const int who = ps[k][0x364] & 3;
@@ -15189,9 +15414,10 @@ static void bones_settle() {   // the game's own thread: each boss at its best, 
     }
     if (!fresh) return;
     for (int b : best) now += b;
+    g_boneTotal = now;
     logmsg("[chal] The Bone Zone: %d points", now);
-    if (now >= 15 && (was < 15 || !g_chalDone[CHAL_BONES])) chal_complete(CHAL_BONES, path, 0);
-    if (now >= 75 && (was < 75 || !g_chalDone[CHAL_BONES_MASTER])) chal_complete(CHAL_BONES_MASTER, path, 0);
+    if (now >= BONE_GOAL_MAIN && (was < BONE_GOAL_MAIN || !g_chalDone[CHAL_BONES])) chal_complete(CHAL_BONES, path, 0);
+    if (now >= BONE_GOAL_MASTER && (was < BONE_GOAL_MASTER || !g_chalDone[CHAL_BONES_MASTER])) chal_complete(CHAL_BONES_MASTER, path, 0);
 }
 static void batch12_look(const uint8_t* const* ps, int n, int f, const uint8_t* lvl, bool fresh, const uint8_t* const* b, const uint8_t* const* end);
 static void deja_look(const uint8_t* const* ps, int n, int f, const uint8_t* lvl);
@@ -15291,9 +15517,9 @@ static void chal_ashes_look(const uint8_t* const* ps, int n) {
     secs = any ? secs + 1 : 0;
 }
 // ---- Batch 12 of the board's.
-// Loss Challenge: seven pieces as the comic has them: | and || over || and |_. Creatures (the last one a corpse, no living Lurkers: they hide out of sight), or holes dug since the level began (six
-// upright ones, the last one lying). A row is what stands about level, and nothing else may be in between.
-struct LossPiece { float l, r, foot; bool lying; };
+// Loss Challenge: seven pieces as the comic has them: | and || over || and |_. Creatures (the last one a corpse, no living Lurkers: they hide out of sight), or separate blocks left of the ground
+// (six upright ones, the last one lying), with something dug away next to at least one of them since the level began. A row is what stands about level, and nothing else may be in between.
+struct LossPiece { float l, r, foot; bool lying, line, dug; };   // line: long enough for a stroke (blocks)
 static const float LOSS_PAIR = 8 * 16.f, LOSS_PANEL = 24 * 16.f, LOSS_ROWS = 24 * 16.f, LOSS_LEVEL = 32.f, LOSS_COLUMN = 48.f;
 static bool loss_row(const std::vector<LossPiece>& v, size_t at, const LossPiece** out, int want) {   // the pieces from that one to the right, on its level. v is sorted by l
     int k = 0;
@@ -15301,25 +15527,27 @@ static bool loss_row(const std::vector<LossPiece>& v, size_t at, const LossPiece
     return k == want;
 }
 static bool loss_alone(const std::vector<LossPiece>& v, const LossPiece* first, const LossPiece* last) {   // nothing else on that level close to either end
-    for (const auto& o : v) if (fabsf(o.foot - first->foot) <= LOSS_LEVEL && ((o.l < first->l && first->l - o.r < LOSS_PAIR) || (&o != last && o.l > last->l && o.l - last->r < LOSS_PAIR))) return false;
+    for (const auto& o : v) if (o.line && fabsf(o.foot - first->foot) <= LOSS_LEVEL && ((o.l < first->l && first->l - o.r < LOSS_PAIR) || (&o != last && o.l > last->l && o.l - last->r < LOSS_PAIR))) return false;
     return true;
 }
-static bool loss_found(std::vector<LossPiece>& v, bool dug) {
+static bool loss_found(std::vector<LossPiece>& v, bool blocks) {
     if (v.size() < 7) return false;
     std::sort(v.begin(), v.end(), [](const LossPiece& a, const LossPiece& b) { return a.l < b.l; });
     auto pair = [](const LossPiece* a, const LossPiece* b, float panel) { const float gap = b->l - a->r; return b->l - a->l >= 8.f && gap <= LOSS_PAIR && gap < panel; };
     auto mid = [](const LossPiece* a, const LossPiece* b) { return (a->l + b->r) * 0.5f; };
+    auto up = [](const LossPiece* a) { return a->line && !a->lying; };
     for (size_t i = 0; i < v.size(); i++) {
         const LossPiece* t[3];
-        if (!loss_row(v, i, t, 3) || (dug && (t[0]->lying || t[1]->lying || t[2]->lying))) continue;
+        if (!loss_row(v, i, t, 3) || (blocks && !(up(t[0]) && up(t[1]) && up(t[2])))) continue;
         const float top = t[1]->l - t[0]->r;
         if (top <= 0.f || top > LOSS_PANEL || !pair(t[1], t[2], top) || !loss_alone(v, t[0], t[2])) continue;
         for (size_t j = 0; j < v.size(); j++) {
             const LossPiece* b[4];
             const float down = v[j].foot - v[i].foot;
-            if (down <= LOSS_LEVEL || down > LOSS_ROWS || !loss_row(v, j, b, 4) || !b[3]->lying || (dug && (b[0]->lying || b[1]->lying || b[2]->lying))) continue;
+            if (down <= LOSS_LEVEL || down > LOSS_ROWS || !loss_row(v, j, b, 4) || !b[3]->lying || (blocks && !(up(b[0]) && up(b[1]) && up(b[2]) && b[3]->line))) continue;
             const float gap = b[2]->l - b[1]->r;
             if (gap <= 0.f || gap > LOSS_PANEL || !pair(b[0], b[1], gap) || !pair(b[2], b[3], gap) || !loss_alone(v, b[0], b[3])) continue;
+            if (blocks && !(t[0]->dug || t[1]->dug || t[2]->dug || b[0]->dug || b[1]->dug || b[2]->dug || b[3]->dug)) continue;   // it was like that already
             if (fabsf(mid(b[0], b[1]) - mid(t[0], t[0])) <= LOSS_COLUMN && fabsf(mid(b[2], b[3]) - mid(t[1], t[2])) <= LOSS_COLUMN) return true;
         }
     }
@@ -15338,35 +15566,38 @@ static void loss_look(const uint8_t* lvl, bool fresh, const uint8_t* const* b, c
     std::vector<LossPiece> v;
     for (; b && b < end; b += 2) {
         const uint8_t* e = *b;
-        if (e && e[OFF_ENT_TYPE_B] >= 9 && e[OFF_ENT_TYPE_B] <= 67 && (e[OFF_ENT_TYPE_B] != 11 || e[OFF_ENT_DEAD])) v.push_back({ *chal_f(e, 0xac), *chal_f(e, 0xac) + *chal_f(e, 0xc0), chal_feet(e), e[OFF_ENT_DEAD] || *chal_f(e, 0x10c) <= 0.f });
+        if (e && e[OFF_ENT_TYPE_B] >= 9 && e[OFF_ENT_TYPE_B] <= 67 && (e[OFF_ENT_TYPE_B] != 11 || e[OFF_ENT_DEAD])) v.push_back({ *chal_f(e, 0xac), *chal_f(e, 0xac) + *chal_f(e, 0xc0), chal_feet(e), e[OFF_ENT_DEAD] || *chal_f(e, 0x10c) <= 0.f, true, false });
     }
     const char* how = loss_found(v, false) ? "creatures" : nullptr;
     if (!how && InterlockedExchange(&g_lossDug, 0) && static_cast<int>(g_lossWas.size()) == w * h) {
-        std::vector<uint8_t> hole(w * h); std::vector<int> part; v.clear();
-        for (int k = 0; k < w * h; k++) hole[k] = g_lossWas[k] && !rift_solid(lvl, k % w, k / w);
+        std::vector<uint8_t> left(w * h); std::vector<int> part; v.clear();   // every separate piece of ground
+        for (int k = 0; k < w * h; k++) left[k] = rift_solid(lvl, k % w, k / w);
         for (int s = 0; s < w * h; s++) {
-            if (!hole[s]) continue;
-            int x0 = w, x1 = 0, y0 = h, y1 = 0; part.assign(1, s); hole[s] = 0;
+            if (!left[s]) continue;
+            int x0 = w, x1 = 0, y0 = h, y1 = 0; bool dug = false; part.assign(1, s); left[s] = 0;
             for (size_t k = 0; k < part.size(); k++) {
                 const int x = part[k] % w, y = part[k] / w;
                 x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y);
                 for (auto d : { POINT{ -1, 0 }, POINT{ 1, 0 }, POINT{ 0, -1 }, POINT{ 0, 1 } }) {
                     const int nx = x + d.x, ny = y + d.y;
-                    if (nx >= 0 && ny >= 0 && nx < w && ny < h && hole[ny * w + nx]) { hole[ny * w + nx] = 0; part.push_back(ny * w + nx); }
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    if (left[ny * w + nx]) { left[ny * w + nx] = 0; part.push_back(ny * w + nx); }
+                    else if (g_lossWas[ny * w + nx] && !rift_solid(lvl, nx, ny)) dug = true;
                 }
             }
             const int pw = x1 - x0 + 1, ph = y1 - y0 + 1;
             const bool line = static_cast<int>(part.size()) * 5 >= pw * ph * 4 && (pw * 2 >= ph * 3 || ph * 2 >= pw * 3);   // a stroke: a full box, half as long again as it is wide
-            if (line) v.push_back({ x0 * 16.f, (x1 + 1) * 16.f, (y1 + 1) * 16.f, pw > ph });
+            v.push_back({ x0 * 16.f, (x1 + 1) * 16.f, (y1 + 1) * 16.f, pw > ph, line, dug });
         }
-        if (loss_found(v, true)) how = "holes";
+        if (loss_found(v, true)) how = "blocks";
     }
     if (!how) return;
     done = true;
     logmsg("[chal] Loss Challenge: made of %s", how);
     deed_note(DEED_LOSS, -1);
 }
-// Cleric Clean Up Crew: the cleric is the only Death's Acolyte of 3 or 4, the Exterminator the first to hit them with a crate or barrel.
+// Cleric Clean Up Crew: the cleric is the only Death's Acolyte of 3 or 4, the Exterminator the first to hit them with a
+// pestilence explosion. (Or a crate, but the game's crates don't hurt teammates of whoever held them.)
 static struct { int run, floor, cleric, killer, pts, kills, hits; bool off, alive, judged; } g_clean = {};
 static bool chal_is_crate(const uint8_t* e) { return e && chal_is_box(e); }
 static int cleric_of(const uint8_t* const* ps, int n) {   // -1: not a party for it
@@ -15374,22 +15605,37 @@ static int cleric_of(const uint8_t* const* ps, int n) {   // -1: not a party for
     for (int k = 0; k < n; k++) if (ps[k][BGP_OFF_PLR_BG] == BG_DEATHS_ACOLYTE) { if (who >= 0) return -1; who = ps[k][0x364] & 3; }
     return who;
 }
+static const uint8_t* cleric_pest(const uint8_t* u, const uint8_t* src, const uint8_t* inst) {   // the player whose pestilence explosion it was
+    const BombBlast* by = bomb_blast_entry(src);
+    if (!src && !inst)   // a client's own hit, told to the server (as in deed_bomber): the newest one next to it
+        for (const auto& b : g_bombBlasts) if (b.spell && GetTickCount() - b.at < 1500 && fabsf(b.cx - ent_cx(u)) < 110.f && fabsf(b.cy - ent_cy(u)) < 110.f && (!by || static_cast<LONG>(b.at - by->at) > 0)) by = &b;
+    const uint8_t* who = by && by->pest ? static_cast<const uint8_t*>(by->thrower) : nullptr;
+    return who && is_player_any(who) ? who : nullptr;
+}
 static void cleric_hit(const uint8_t* u, const uint8_t* src, const uint8_t* inst) {   // health was taken from a player, before it is looked at whether they died
     const uint8_t* ge = deed_ge(); const uint8_t* ps[8];
-    if (!ge || (!chal_is_crate(src) && !chal_is_crate(inst)) || g_clean.run != g_chalRun || g_clean.cleric != (u[0x364] & 3)) return;
-    const uint8_t* by = deed_owner(deed_striker(src, inst));
+    const uint8_t* pest = cleric_pest(u, src, inst);
+    if (!ge || (!pest && !chal_is_crate(src) && !chal_is_crate(inst)) || g_clean.run != g_chalRun || g_clean.cleric != (u[0x364] & 3)) return;
+    const uint8_t* by = pest ? pest : deed_owner(deed_striker(src, inst));
     const int n = deed_players(ge, ps, 8), who = by ? by[0x364] & 3 : -1;
     if (cleric_of(ps, n) < 0 || who < 0 || who == g_clean.cleric || (g_clean.killer >= 0 && g_clean.killer != who)) return;
     if (g_clean.killer < 0) logmsg("[chal] Cleric Clean Up Crew: player %d is the Exterminator", who);
-    g_clean.killer = who; g_clean.hits++;
+    g_clean.killer = who; if (!pest) g_clean.hits++;
 }
 static void cleric_down(const uint8_t* u, const uint8_t* src, const uint8_t* inst) {   // really dead
     if (g_clean.run != g_chalRun || g_clean.off || g_clean.cleric != (u[0x364] & 3)) return;
     const bool crate = chal_is_crate(src) || chal_is_crate(inst);
-    const bool pest = src && src[OFF_ENT_TYPE_B] == 85 && (src[0x1f8] == 25 || src[0x1f8] == 26);
+    const uint8_t* by = cleric_pest(u, src, inst);
+    const bool pest = by && (by[0x364] & 3) == g_clean.killer;
     if ((crate && g_clean.hits <= 2) || pest) g_clean.kills++;
     else if (!crate) g_clean.pts--;
     logmsg("[chal] Cleric Clean Up Crew: the cleric died%s, %d to %d", crate ? " of a crate" : pest ? " of pestilence" : "", g_clean.pts, g_clean.kills);
+}
+static bool cleric_orbs(const uint8_t* const* ps, int n) {   // one of each rune orb in the team's bags together
+    unsigned kinds = 0;
+    for (int k = 0; k < n; k++) for (int c = 0; c < 7; c++) for (int r = 0; r < 5; r++)
+        if (const uint8_t* it = chal_bag_item(ps[k], c, r)) { const int t = chal_item_type(it); if (t >= ITEM_TYPE_RUNE_ORB_FIRST && t <= ITEM_TYPE_RUNE_ORB_LAST) kinds |= 1u << (t - ITEM_TYPE_RUNE_ORB_FIRST); }
+    return kinds == 15;
 }
 static void cleric_look(const uint8_t* const* ps, int n, int f, bool fresh) {
     const int who = cleric_of(ps, n);
@@ -15403,19 +15649,21 @@ static void cleric_look(const uint8_t* const* ps, int n, int f, bool fresh) {
     }
     g_clean.floor = f; g_clean.alive = false;
     for (int k = 0; k < n; k++) if ((ps[k][0x364] & 3) == who) g_clean.alive = !ps[k][OFF_ENT_DEAD] && *chal_f(ps[k], 0x10c) > 0.f;
-    if (f <= CHAL_LAST_FLOOR || g_finalPhase != 2 || g_clean.killer < 0) return;
+    if (g_clean.killer < 0 || !cleric_orbs(ps, n)) return;
     g_clean.judged = true;
+    logmsg("[chal] Cleric Clean Up Crew: all 4 orbs, %d to %d", g_clean.pts, g_clean.kills);
     if (g_clean.pts >= g_clean.kills) deed_note(DEED_CLERIC, g_clean.cleric);
     if (g_clean.kills >= g_clean.pts) deed_note(DEED_CLERIC, g_clean.killer);
 }
 static void batch12_look(const uint8_t* const* ps, int n, int f, const uint8_t* lvl, bool fresh, const uint8_t* const* b, const uint8_t* const* end) {
-    loss_look(lvl, fresh, b, end);
+    if (!chal_hidden(CHAL_LOSS)) loss_look(lvl, fresh, b, end);
     cleric_look(ps, n, f, fresh);
     deja_look(ps, n, f, lvl);
 }
 // UEFA Challenge: 2 or 4 Wildling Tinkerers in the Forest, 12 times a second there. The ball is any eyebat one of them last knocked with Lion's Roar or
 // Bear's Stomp. The goals are the two edges of the open sky, in its top part (nothing over the ball). Whoever scores first plays for that side.
 static struct { int run, pts[2], side; const void* level; int left, right; struct { const uint8_t* bat; int who; DWORD at; bool foul, in; } ball[16]; bool stomping[4]; } g_uefa = {};
+static const DWORD UEFA_TOUCH_MS = 5000;   // a goal counts for the last one to knock it, this long. Later the bat flew there by itself
 static void uefa_tick(const uint8_t* ge) {
     static int frame = 0;
     if (!ge) return;
@@ -15452,10 +15700,11 @@ static void uefa_tick(const uint8_t* ge) {
             if ((on[k] || landed[k]) && fabsf(chal_mid_x(ps[k]) - chal_mid_x(e)) < reach + (*chal_f(ps[k], 0xc0) + *chal_f(e, 0xc0)) * 0.5f && fabsf(chal_mid_y(ps[k]) - chal_mid_y(e)) < reach + (*chal_f(ps[k], 0xc4) + *chal_f(e, 0xc4)) * 0.5f) { who = ps[k][0x364] & 3; at = GetTickCount(); }
         }
         int i = 0, free = -1; for (; i < 16 && g_uefa.ball[i].bat != e; i++) if (!g_uefa.ball[i].bat && free < 0) free = i;
-        if (i == 16) { if (free < 0) continue; i = free; g_uefa.ball[i] = {}; g_uefa.ball[i].bat = e; g_uefa.ball[i].who = -1; }
+        if (i == 16) { if (free < 0) continue; i = free; g_uefa.ball[i] = {}; g_uefa.ball[i].bat = e; g_uefa.ball[i].who = -1; g_uefa.ball[i].at = GetTickCount() - UEFA_TOUCH_MS; }   // (not 0: that is later than now on a PC that has been on for 25 days)
         auto& ball = g_uefa.ball[i]; here[i] = true;
         for (int k = 0; k < n; k++) for (size_t off : { OFF_PLAYER_HELD_A, OFF_PLAYER_HELD_B }) if (deed_at(ps[k], off) == e && !ball.foul) { ball.foul = true; logmsg("[chal] UEFA Challenge: the ball was picked up, it no longer counts"); }
         if (who >= 0 && static_cast<LONG>(at - ball.at) > 0) { ball.who = who; ball.at = at; }
+        if (GetTickCount() - ball.at > UEFA_TOUCH_MS) ball.who = -1;
         const float l = *chal_f(e, 0xac), r = l + *chal_f(e, 0xc0);
         const int goal = l <= g_uefa.left + 16.f ? 0 : r >= g_uefa.right - 16.f ? 1 : -1;
         if (goal < 0) { if (l > g_uefa.left + 96.f && r < g_uefa.right - 96.f) ball.in = false; continue; }
@@ -15473,33 +15722,67 @@ static void uefa_tick(const uint8_t* ge) {
     }
     for (int i = 0; i < 16; i++) if (!here[i]) g_uefa.ball[i].bat = nullptr;
 }
-// Villain Challenge: nobody can leave the lobby while someone is still picking their character. Twice a second there. The others' menus don't show as open
-// in this game, so an open one is its own player's (who isn't in the level meanwhile).
-static const int VILLAIN_LOOKS = 20;             // 10 seconds
-static int g_villain = 0;
-static void chal_villain_look(const uint8_t* lvl) {
-    static int visit = 0; static bool done = false;
-    if (visit != g_chalVisit) { visit = g_chalVisit; g_villain = 0; done = false; }
-    if (done) return;
-    const uint8_t* ge = static_cast<const uint8_t*>(g_ge);
-    const uint8_t* const* m = *reinterpret_cast<const uint8_t* const* const*>(ge + 0x310), * const* end = *reinterpret_cast<const uint8_t* const* const*>(ge + 0x314);   // GameEngine's PlayerMenus
-    bool villain = false, stuck = false;
-    for (; m && m < end; m += 2) {
-        if (!*m || !(*m)[0x335d]) continue;
-        const uint8_t* b = deed_at(*m, BGP_OFF_PM_LIST), *e = deed_at(*m, BGP_OFF_PM_LIST + 4);
-        const int sel = *reinterpret_cast<const int*>(*m + BGP_OFF_PM_SEL);
-        if (b && sel >= 0 && b + sel * 2 < e && b[sel * 2] == BG_ILLITERATE) villain = true;
+// Villain Challenge: an Illiterate's bomb broke the last way to the exit. The ground right under a door can't be broken, so what is looked at is whether
+// a living teammate could still walk, fall and jump there from where they are, before and after the blast. Only a normal jump counts. Runs only when a bomb
+// of an Illiterate in a group breaks tiles, in the game that runs the level.
+// Measured: a jump rises 36.5 px and takes a player 57 px sideways, from edge to edge a gap of 4 tiles. One more tile up for a ledge that is grabbed.
+static const int VILLAIN_UP = 3, VILLAIN_SIDE = 14;   // tiles up / thirds of a tile sideways: a step takes 3, a tile fallen gives 1 back (5 steps for a jump on the level)
+static int g_villain = -1;                       // the last look after a blast: how many teammates still reach it
+static bool villain_reaches(const uint8_t* lvl, int sx, int sy) {
+    const int w = *reinterpret_cast<const int*>(lvl + OFF_LEVEL_W), h = *reinterpret_cast<const int*>(lvl + OFF_LEVEL_H);
+    if (w <= 0 || h <= 0 || sx < 0 || sx >= w || sy < 0 || sy >= h) return true;
+    std::vector<signed char> best(w * h * (VILLAIN_UP + 1), -1);   // by tile and how far it can still rise: the most it can still go sideways
+    std::vector<int> todo;
+    auto hold = [&](int x, int y) {              // something to stand on, hold on to or swim in
+        const uint8_t* t = level_tile(const_cast<uint8_t*>(lvl), x, y);
+        return t && !t[0x13] && ((t[0] && t[0] != 0xa && t[0] != 0xb) || chal_tile_water(lvl, x, y));
+    };
+    auto go = [&](int x, int y, int up, int side) {
+        if (side < 0 || x < 0 || x >= w || y < 0 || y >= h || chal_tile_solid(lvl, x, y)) return;
+        if ((y + 1 < h && chal_tile_solid(lvl, x, y + 1)) || hold(x, y) || hold(x, y + 1)) { up = VILLAIN_UP; side = VILLAIN_SIDE; }
+        signed char& b = best[(y * w + x) * (VILLAIN_UP + 1) + up];
+        if (b >= side) return;
+        b = static_cast<signed char>(side); todo.push_back((y * w + x) * (VILLAIN_UP + 1) + up);
+    };
+    go(sx, sy, 0, VILLAIN_SIDE);
+    if (todo.empty()) go(sx, sy - 1, 0, VILLAIN_SIDE);
+    if (todo.empty()) return true;               // inside a wall: can't tell
+    while (!todo.empty()) {
+        const int at = todo.back(); todo.pop_back();
+        const int up = at % (VILLAIN_UP + 1), x = at / (VILLAIN_UP + 1) % w, y = at / (VILLAIN_UP + 1) / w, side = best[at];
+        if (level_tile(const_cast<uint8_t*>(lvl), x, y)[0] == 0xb) return true;
+        go(x - 1, y, up, side - 3); go(x + 1, y, up, side - 3);
+        go(x, y + 1, 0, min(side + 1, 100));     // a fall drifts on
+        if (up > 0) go(x, y - 1, up - 1, side);
     }
-    if (!villain) return;
-    const uint8_t* ps[8]; const int n = chal_players(ps, 8);
+    return false;
+}
+static int villain_count(const uint8_t* lvl, const uint8_t* thrower, int* mates) {   // the living teammates who reach a door
+    const uint8_t* ps[8]; const int n = deed_players(deed_ge(), ps, 8); int can = 0; *mates = 0;
     for (int k = 0; k < n; k++) {
-        const uint8_t* t = level_tile(const_cast<uint8_t*>(lvl), static_cast<int>(chal_mid_x(ps[k])) >> 4, static_cast<int>(chal_mid_y(ps[k])) >> 4);
-        if (t && t[0] == 0xb) stuck = true;      // at the door
+        if (ps[k] == thrower || deed_dead(ps[k])) continue;
+        ++*mates; can += villain_reaches(lvl, static_cast<int>(chal_mid_x(ps[k])) >> 4, static_cast<int>(chal_feet(ps[k]) - 2.f) >> 4);
     }
-    if (!stuck || ++g_villain < VILLAIN_LOOKS) return;
-    done = true;
-    char path[MAX_PATH]; host_dir_file("vultra_challenges.ini", path);
-    chal_complete(CHAL_VILLAIN, path, g_chalVisit);
+    return can;
+}
+static const uint8_t* villain_before(const uint8_t* lvl, int x0, int y0, int x1, int y1) {   // the thrower, if this blast could be the one
+    const uint8_t* ge = g_ge ? deed_ge() : nullptr;
+    if (!lvl || !ge || lvl[OFF_LEVEL_CLIENTSIDE] || deed_at(ge, OFF_GE_LEVEL) != lvl || *reinterpret_cast<const int*>(ge + OFF_FLOORINDEX) <= 0 || ge[OFF_GE_WARPMODE]) return nullptr;
+    const BombBlast* blast = nullptr; const DWORD now = GetTickCount();
+    for (const auto& b : g_bombBlasts) {
+        const int x = static_cast<int>(b.cx) >> 4, y = static_cast<int>(b.cy) >> 4;
+        if (b.spell && !b.fromNet && now - b.at <= BOMB_BLAST_LIFE_MS && x >= x0 - 1 && x <= x1 + 1 && y >= y0 - 1 && y <= y1 + 1 && (!blast || now - b.at < now - blast->at)) blast = &b;
+    }
+    if (!blast) return nullptr;
+    const uint8_t* ps[8], *who = nullptr; const int n = deed_players(ge, ps, 8);
+    for (int k = 0; k < n; k++) if (ps[k] == blast->thrower) who = ps[k];
+    int mates;
+    return n >= 2 && who && who[BGP_OFF_PLR_BG] == BG_ILLITERATE && villain_count(lvl, who, &mates) ? who : nullptr;
+}
+static void villain_after(const uint8_t* lvl, const uint8_t* thrower) {
+    int mates; g_villain = villain_count(lvl, thrower, &mates);
+    logmsg("[chal] Villain Challenge: %d of %d teammates still reach the door", g_villain, mates);
+    if (mates && !g_villain) deed_note(DEED_VILLAIN, thrower[0x364] & 3);
 }
 // U KNO DA WAE: the rooms walked through on a level, 12 times a second. In a line: no room twice. A new one counts 2 tiles past its edge.
 static const int WAE_ROOMS = 3;                  // fewer is no line
@@ -15533,10 +15816,15 @@ static void chal_wae_end(int f) {                // that level is over (g_chalVi
     if (fabsf(g_wae.x - g_wae.ex) > 48.f || fabsf(g_wae.y - g_wae.ey) > 48.f || !chal_party_ok(CS_VANILLA) || chal_run_cheats(CS_VANILLA)) return;
     char path[MAX_PATH], key[16]; host_dir_file("vultra_challenges.ini", path);
     snprintf(key, sizeof(key), "zone%d", (f - 1) / 3);
+    const bool had = GetPrivateProfileIntA("da_wae", key, 0, path) != 0;
     WritePrivateProfileStringA("da_wae", key, "1", path);
     int zones = 0; for (int k = 0; k < 4; k++) { snprintf(key, sizeof(key), "zone%d", k); zones += GetPrivateProfileIntA("da_wae", key, 0, path) != 0; }
     logmsg("[chal] U KNO DA WAE: level %d in a line of %d rooms, %d of 4 zones", f, (int)g_wae.rooms.size(), zones);
-    if (zones < 4) return;
+    if (zones < 4) {
+        const bool again = GetPrivateProfileIntA("completed", g_challenges[CHAL_DA_WAE].key, 0, path) != 0;   // (done before: with the "Completed Again!" ones)
+        if (!had && (!again || g_toastAgain)) toast_push(CHAL_DA_WAE | (f - 1) / 3 << TOAST_AREA_SHIFT | zones << TOAST_AREAS_SHIFT);
+        return;
+    }
     chal_complete(CHAL_DA_WAE, path, 0);
     WritePrivateProfileStringA("da_wae", nullptr, nullptr, path);
 }
@@ -17940,6 +18228,7 @@ static void __cdecl momentum_state_out(uint8_t* player, uint8_t* st) {
 }
 static uint32_t __cdecl momentum_state_in(uint8_t* player, uint8_t* st) {
     if (!player || !st) return 0;
+    portal_charges_in(player, st);
     uint8_t& own = st[OFF_STATE_OWNER];
     uint32_t bits = own & BRUT_STATE_MASK;
     own &= (uint8_t)~BRUT_STATE_MASK;                              // the game reads a clean player index
@@ -20034,7 +20323,11 @@ static void __fastcall det_useItemAt(void* inv, void* edx, int x, int y, int use
 // waits and a Yes / No box shows over that player's own menu (drawn after PlayerMenu::drawMenu, so it covers
 // nobody else's). That menu's buttons answer it: a direction switches between the two, confirm picks one,
 // back or closing the menu is No. No is picked to start with. Yes runs the held useItemAt.
-struct AsceticAsk { uint8_t* menu; void* inv; const void* item; int x, y, useOnInv, noEffects; bool yes; };
+//   In co-op every game's own player is a copy of the server's (+0xa2 set). There the menu's confirm calls
+// Inventory::useSelected, which asks the server for the equip, so the question holds that call instead
+// (det_askUseSelected). A copy isn't told when the vow breaks (+0x8d8 stays set): it has if it wears any gear, or
+// did, or a Yes was given, this run (g_asceticGone).
+struct AsceticAsk { uint8_t* menu; void* inv; const void* item; int x, y, useOnInv, noEffects; bool yes, net; };
 static AsceticAsk g_asceticAsk[4];
 // g_asceticAttackMenu (with the picker's hooks, above): inside PlayerMenu::attack, its menu (game thread only)
 static bool g_asceticBypass = false;             // a Yes running the held equip
@@ -20050,13 +20343,34 @@ static void* ascetic_cell_item(void* inv, int x, int y) {
     void*** grid = *reinterpret_cast<void****>(static_cast<uint8_t*>(inv) + 0x300);
     return unsigned(x) < 7 && unsigned(y) < 5 && grid && grid[x] ? grid[x][y * 2] : nullptr;
 }
-// det_useItemAt: hold this equip for the question? Only a press of the player's own menu confirm.
-static bool ascetic_holds(void* inv, int x, int y, int useOnInv, int noEffects) {
+static int g_asceticGone[4] = {};                // by player: the run (g_chalRun) a copy's vow is known to have broken in
+static bool ascetic_copy_broken(const uint8_t* p) {
+    int& gone = g_asceticGone[p[BGP_OFF_PLR_SLOT] & 3];
+    const uint8_t* const* b = *reinterpret_cast<const uint8_t* const* const*>(p + OFF_PLAYER_INVENTORY + 0x30c);   // the 7 pieces of gear, no weapons
+    const uint8_t* const* e = *reinterpret_cast<const uint8_t* const* const*>(p + OFF_PLAYER_INVENTORY + 0x310);
+    for (; b && b < e; b += 2) if (*b) gone = g_chalRun;
+    return gone == g_chalRun;
+}
+typedef void (__fastcall *useSelected_t)(void* inv, void* edx, int onInventory);
+static void shirt_asked(void* inv);   // (the Death's Acolyte Shirt button, below)
+static void ascetic_use_selected(void* inv, int x, int y) {   // the server is asked to use that cell, the bag's cursor stays
+    uint8_t* v = static_cast<uint8_t*>(inv);
+    int& selX = *reinterpret_cast<int*>(v + 0x2c4), & selY = *reinterpret_cast<int*>(v + 0x2c8);
+    const int sx = selX, sy = selY;
+    selX = x; selY = y;
+    shirt_asked(inv);
+    reinterpret_cast<useSelected_t>(g_base + 0x0020ced0)(inv, nullptr, 0);
+    selX = sx; selY = sy;
+}
+// det_useItemAt (net: det_askUseSelected): hold this equip for the question? Only a press of the player's own menu confirm.
+static bool ascetic_holds(void* inv, int x, int y, int useOnInv, int noEffects, bool net = false) {
     uint8_t* m = g_asceticAttackMenu;
     if (!m || g_asceticBypass || noEffects || g_ruleInStartKit) return false;
     uint8_t* v = static_cast<uint8_t*>(inv);
     uint8_t* p = v - OFF_PLAYER_INVENTORY;
-    if (menu_player(m) != p || p[0xa2] || !p[OFF_PLAYER_ASCETIC_VOW] || p[0x808] || !player_has_bg(p, BG_ASCETIC)) return false;
+    if (menu_player(m) != p || (p[0xa2] != 0) != net || !p[OFF_PLAYER_ASCETIC_VOW] || p[0x808] || !player_has_bg(p, BG_ASCETIC)) return false;
+    if (net && ascetic_copy_broken(p)) return false;                                   // (noted with the question off too)
+    if (!g_askAsceticVow) return false;
     if (v[0x2cc] || v[0x2f4] || unsigned(x) >= 7 || unsigned(y) >= 5) return false;   // moving an item, or using one on another
     void*** grid = *reinterpret_cast<void****>(v + 0x300);
     void** cell = grid && grid[x] ? grid[x] + y * 2 : nullptr;
@@ -20070,7 +20384,7 @@ static bool ascetic_holds(void* inv, int x, int y, int useOnInv, int noEffects) 
     AsceticAsk* a = ascetic_ask_for(m);
     if (!a) for (auto& e : g_asceticAsk) if (!e.menu) { a = &e; break; }
     if (!a) return false;
-    *a = AsceticAsk{ m, inv, item, x, y, useOnInv, noEffects, false };
+    *a = AsceticAsk{ m, inv, item, x, y, useOnInv, noEffects, false, net };
     logmsg("[ascetic] player %p: equipping item type %d would break the vow, asking", p, t);
     return true;
 }
@@ -20088,6 +20402,11 @@ static bool ascetic_press(void* menu, int key) {
             return true;
         }
         logmsg("[ascetic] Yes: equipping, the vow breaks");
+        if (held.net) {
+            g_asceticGone[(static_cast<uint8_t*>(held.inv) - OFF_PLAYER_INVENTORY)[BGP_OFF_PLR_SLOT] & 3] = g_chalRun;
+            ascetic_use_selected(held.inv, held.x, held.y);
+            return true;
+        }
         g_asceticBypass = true;
         det_useItemAt(held.inv, nullptr, held.x, held.y, held.useOnInv, held.noEffects);
         g_asceticBypass = false;
@@ -20095,6 +20414,12 @@ static bool ascetic_press(void* menu, int key) {
         logmsg("[ascetic] No: the item stays in the pack");
     }
     return key != ASK_CLOSE;   // closing the menu still closes it
+}
+static void __fastcall det_askUseSelected(void* inv, void* edx, int onInventory) {   // PlayerMenu::attack's call, on the bag
+    const uint8_t* v = static_cast<const uint8_t*>(inv);
+    if (v[0xa2 - (int)OFF_PLAYER_INVENTORY] && ascetic_holds(inv, *reinterpret_cast<const int*>(v + 0x2c4), *reinterpret_cast<const int*>(v + 0x2c8), onInventory, 0, true)) return;
+    shirt_asked(inv);
+    reinterpret_cast<useSelected_t>(g_base + 0x0020ced0)(inv, edx, onInventory);
 }
 static void ascetic_menu_gone(const void* menu) {
     for (auto& a : g_asceticAsk) if (a.menu == menu) a = AsceticAsk{};
@@ -20159,7 +20484,8 @@ static void install_ascetic_ask() {
     g_askCancelTramp = reinterpret_cast<pmArg_t>(install_detour(0x0031c9c0, (void*)&det_askCancel, 6, pro6, 6));    // PlayerMenu::cancel(int)
     g_askCycleTramp  = reinterpret_cast<pmArg_t>(install_detour(0x0031db10, (void*)&det_askCycle, 5, pro5, 5));     // PlayerMenu::cycleView(int)
     g_askDrawTramp   = reinterpret_cast<pmDraw_t>(install_detour(0x00311240, (void*)&det_askDraw, 6, drawPro, 6)); // PlayerMenu::drawMenu(target)
-    logmsg("[ascetic] vow question hooks: left %s right %s toggle %s cancel %s cycle %s draw %s",
+    const bool sel = redirect_call(0x0031c330, g_base + 0x0020ced0, (void*)&det_askUseSelected);
+    logmsg("[ascetic] vow question hooks: in co-op %s left %s right %s toggle %s cancel %s cycle %s draw %s", sel ? "ok" : "FAILED",
            g_askLeftTramp ? "ok" : "FAILED", g_askRightTramp ? "ok" : "FAILED", g_askToggleTramp ? "ok" : "FAILED",
            g_askCancelTramp ? "ok" : "FAILED", g_askCycleTramp ? "ok" : "FAILED", g_askDrawTramp ? "ok" : "FAILED");
 }
@@ -20202,11 +20528,11 @@ static void __fastcall det_useItemAt(void* inv, void* edx, int x, int y, int use
 // to encounter"), and back to the one worn before. Each is a click on that shirt's cell, so the rules above and co-op see nothing new.
 // Which shirts is remembered for the run only: by pointer, or by what they are if the game made its items again (a new floor).
 // In co-op every game's own player (the host's too) is a copy of the server's, so the click goes the way the bag's does there:
-// Inventory::useSelected asks the server, and the shirt changes when its answer comes. Until then a press goes by what was asked for,
-// so two quick ones end where they began.
+// Inventory::useSelected asks the server, and the shirt changes when its answer comes. For a second after a shirt was asked for, by the
+// button or in the bag, a press goes by that and not by what is worn: the answers to earlier ones can still be on their way.
 static const int SLOT_CHEST = 2;
 struct ShirtMark { const uint8_t* item; int type, level; unsigned traits; };
-struct ShirtMem { int run; ShirtMark acolyte, other; bool acolyteWorn; const uint8_t* seen; const void* seenTraits; const uint8_t* was, * asked; DWORD askedAt; };   // askedAt: 0 when the server owes no answer
+struct ShirtMem { int run; ShirtMark acolyte, other; bool acolyteWorn; const uint8_t* seen; const void* seenTraits; const uint8_t* asked; DWORD askedAt; };   // asked: null for none, askedAt: 0 when the server owes no answer
 static ShirtMem g_shirtMem[4];
 static bool shirt_is_acolyte(const uint8_t* it) {
     const uint8_t* const* b = *reinterpret_cast<const uint8_t* const* const*>(it + 0x210), * const* e = *reinterpret_cast<const uint8_t* const* const*>(it + 0x214);
@@ -20243,6 +20569,17 @@ static ShirtMem& shirt_mem(int ctrl) {
     if (mem.run != g_chalRun) { mem = ShirtMem{}; mem.run = g_chalRun; }
     return mem;
 }
+static void shirt_asked(void* inv) {   // the bag asks the server to use the item under its cursor: a shirt goes on, or comes off if it is worn
+    const uint8_t* v = static_cast<const uint8_t*>(inv), * p = v - OFF_PLAYER_INVENTORY;
+    if (!p[0xa2] || v[0x2cc] || v[0x2f4] || mb_ctrl_of(p, 0) != 0) return;   // (an item being moved, or used on another)
+    const uint8_t* it = static_cast<const uint8_t*>(ascetic_cell_item(inv, *reinterpret_cast<const int*>(v + 0x2c4), *reinterpret_cast<const int*>(v + 0x2c8)));
+    const uint8_t* const* gear = *reinterpret_cast<const uint8_t* const* const*>(v + 0x30c), * const* gearEnd = *reinterpret_cast<const uint8_t* const* const*>(v + 0x310);
+    if (!it || !it[0x1ff] || *reinterpret_cast<const int*>(it + 0x204) != SLOT_CHEST || !gear || gear + SLOT_CHEST * 2 >= gearEnd) return;
+    ShirtMem& mem = shirt_mem(0);
+    const bool owed = mem.askedAt && GetTickCount() - mem.askedAt < 1000;
+    mem.asked = it == (owed ? mem.asked : gear[SLOT_CHEST * 2]) ? nullptr : it;
+    mem.askedAt = GetTickCount() | 1;
+}
 // The last acolyte shirt worn is the one the button takes, however it was put on. Each frame while the button is bound, as a shirt can
 // be changed by the bag, the host's answer or a new floor, with no one place to catch them all: a few loads and compares unless it changed.
 static void mb_shirt_watch(uint8_t* ge, int playerIdx, int ctrl) {
@@ -20270,7 +20607,7 @@ static void mb_shirt(uint8_t* ge, int playerIdx, int ctrl) {
     ShirtMem& mem = shirt_mem(ctrl);
     const uint8_t* worn = gear[SLOT_CHEST * 2];
     const bool net = p[0xa2] != 0;
-    if (mem.askedAt && worn == mem.was && GetTickCount() - mem.askedAt < 1000) {   // not answered yet: go by what was asked for, if it is still there
+    if (mem.askedAt && GetTickCount() - mem.askedAt < 1000) {   // maybe not answered yet: go by what was asked for, if it is still there
         bool there = !mem.asked;
         for (int cx = 0; cx < 7 && !there; cx++) for (int cy = 0; cy < 5; cy++) there = there || ascetic_cell_item(inv, cx, cy) == mem.asked;
         if (there) worn = mem.asked;
@@ -20300,7 +20637,6 @@ static void mb_shirt(uint8_t* ge, int playerIdx, int ctrl) {
     if (net) {
         const uint8_t* want = static_cast<const uint8_t*>(ascetic_cell_item(inv, x, y));
         if (!worn || !shirt_is_acolyte(worn)) { mem.other = other; mem.acolyte = shirt_mark(want); }
-        if (!mem.askedAt) mem.was = gear[SLOT_CHEST * 2];
         mem.asked = want == worn ? nullptr : want;
         mem.askedAt = GetTickCount() | 1;
         int& selX = *reinterpret_cast<int*>(inv + 0x2c4), & selY = *reinterpret_cast<int*>(inv + 0x2c8);   // the bag's cursor
@@ -21555,6 +21891,12 @@ static bool install_hook() {
         g_updateStatsTramp = reinterpret_cast<updateStats_t>(
             install_detour(0x002cb380, (void*)&det_updateStats, 5, us_pro, 5));
         logmsg("[vultra] random-health hook %s", g_updateStatsTramp ? "installed" : "FAILED");
+        const bool sf = g_updateStatsTramp
+            && redirect_call(0x00229823, g_base + 0x0023b200, (void*)&det_statsDoEffect)       // Item::deserializeDetails: old effects off
+            && redirect_call(0x002299f3, g_base + 0x0023b200, (void*)&det_statsDoEffect)       // and the new ones on
+            && redirect_call(0x0015b071, g_base + 0x0014f0c0, (void*)&det_statsItemDetails)    // Client::receiveNetworkData
+            && redirect_call(0x0015afc3, g_base + 0x00158a80, (void*)&det_statsGameUpdate);
+        logmsg("[stats] online stat update fix %s", sf ? "installed" : "FAILED");
     }
 
     // Multiplayer: keep the host accepting new joiners (as spectators) after the run has started.
