@@ -1,5 +1,6 @@
 import sys, pefile, struct
-EXE = r"J:\SteamLibrary\steamapps\common\Vagante\vagante.exe"
+from gamepath import game_file
+EXE = game_file("vagante.exe")
 pe = pefile.PE(EXE, fast_load=True)
 base = pe.OPTIONAL_HEADER.ImageBase
 data = open(EXE, "rb").read()

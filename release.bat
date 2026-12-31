@@ -8,7 +8,8 @@ rem  What it does:
 rem    1. Builds the manager as a self-contained single-file win-x64 exe
 rem       (bundles .NET so end users do NOT need any runtime installed).
 rem    2. Copies the freshly built VUltraManager.exe into the release folder.
-rem       README.txt is left untouched - edit it by hand for each release.
+rem       README.txt is copied from release\README.txt if it isn't there yet. One that's
+rem       already there is left untouched - edit it by hand for each release.
 rem       (The manager embeds the proxy DLL, so there's no manual install.)
 rem    3. Zips the whole VUltra-v<VERSION> folder into VUltra-v<VERSION>.zip.
 rem
@@ -18,7 +19,7 @@ rem  built DLL looks older than the source.
 rem ===========================================================================
 
 rem ---- bump this when you cut a new release ----
-set "VERSION=1.7.2"
+set "VERSION=1.7.3"
 
 set "ROOT=%~dp0"
 set "MANAGER=%ROOT%manager"
@@ -62,6 +63,10 @@ echo === [2/4] Copying the exe into the release folder ===
 if not exist "%RELDIR%" mkdir "%RELDIR%"
 copy /y "%MANAGER%\publish-sc\VUltraManager.exe" "%RELDIR%\VUltraManager.exe" >nul || ( echo  Could not copy exe & pause & exit /b 1 )
 echo   exe updated.
+if not exist "%RELDIR%\README.txt" (
+  copy "%ROOT%release\README.txt" "%RELDIR%\README.txt" >nul || ( echo  Could not copy README.txt & pause & exit /b 1 )
+  echo   README.txt copied from release\.
+)
 
 echo.
 echo === [3/4] Checking required files are present ===

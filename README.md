@@ -27,13 +27,15 @@ You need your own copy of Vagante.
 - `manager/` - a small WinForms app (.NET 9) that installs the mod and has the few
   settings that need a restart.
 - `re/` - the Python scripts I used to find addresses in the game. They read
-  `vagante.pdb`, which isn't included.
+  `vagante.exe` and `vagante.pdb`, which aren't included. Install their packages with
+  `pip install -r re/requirements.txt`. They find the game through Steam, or set
+  `VAGANTE_DIR` to its folder.
 - `_local/` - gitignored, not part of this repo: my dev tools and tests, game data,
   and packaged builds. The build works without it.
 
 ## Build
 
-Needs the MSVC x86 toolchain (VS 2019 BuildTools) and the .NET 9 SDK.
+Needs Visual Studio or its Build Tools (2019 or newer) with the C++ tools, and the .NET 9 SDK.
 
 1. In `dll/`, run `build2.bat`. This makes `openal32.dll`.
 2. Copy `dll/openal32.dll` to `manager/VUltra.dll` (the manager embeds it).

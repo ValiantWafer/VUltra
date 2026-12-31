@@ -1,7 +1,8 @@
 import sys, pefile
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from gamepath import game_file
 
-EXE = r"J:\SteamLibrary\steamapps\common\Vagante\vagante.exe"
+EXE = game_file("vagante.exe")
 pe = pefile.PE(EXE, fast_load=True)
 image_base = pe.OPTIONAL_HEADER.ImageBase
 

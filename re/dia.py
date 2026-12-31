@@ -39,7 +39,8 @@ def create_datasource():
 
 if __name__ == "__main__":
     import sys
-    pdb = sys.argv[1] if len(sys.argv) > 1 else r"J:\SteamLibrary\steamapps\common\Vagante\vagante.pdb"
+    from gamepath import game_file
+    pdb = sys.argv[1] if len(sys.argv) > 1 else game_file("vagante.pdb")
     ds = create_datasource()
     ds.loadDataFromPdb(pdb)
     session = ds.openSession()

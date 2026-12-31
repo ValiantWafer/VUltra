@@ -1,5 +1,6 @@
 import sys
 from dia import create_datasource, mod
+from gamepath import game_file
 
 SymTagFunction = 5
 SymTagData = 7
@@ -8,7 +9,7 @@ SymTagPublicSymbol = 10
 SymTagNull = 0
 nsfCaseInsensitive = 8  # actually nsCaseInsensitive=1; we'll use regex-free contains via enumeration
 
-PDB = r"J:\SteamLibrary\steamapps\common\Vagante\vagante.pdb"
+PDB = game_file("vagante.pdb")
 
 ds = create_datasource()
 ds.loadDataFromPdb(PDB)
