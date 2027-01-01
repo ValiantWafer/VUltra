@@ -1,5 +1,5 @@
 ===============================================================================
-  V Ultra  -  v1.7.3
+  V Ultra  -  v1.8.0
   A mod for Vagante
 ===============================================================================
 
@@ -35,40 +35,45 @@ in your Steam Library, right-click Vagante > Properties > Installed Files >
 A Steam update or a file verify turns the mod off. Just click Install again.
 
 -------------------------------------------------------------------------------
-  WHAT'S NEW IN v1.7.3
+  WHAT'S NEW IN v1.8.0
 -------------------------------------------------------------------------------
 
-Challenges
-- Removed from the list: UEFA Challenge, PVP Mode, Competitive Ping Pong, Dwarven
-  Fortress, Cleric Clean Up Crew and Erifort Idol. These were too complicated to
-  properly make into automatic detections :(
-- Merchant Wars: fixed the detection to only be inside the shop itself.
+New classes
+- Two new classes at the end of the class list. Each has its own checkbox in the
+  in-game V Ultra menu
+  - Custom: build your own character in the class menu. Pick the base class (its
+    look, skins and gear), its skill trees and its background. The number of trees
+    follows the Random class's tree setting, and with none picked you get the
+    class's own. The game remembers your last build. If a host allows fewer trees
+    or backgrounds than it has, only the first ones are used there, and the rest
+    come back when the limit allows. A separate setting, off by default, also lets
+    you change its Strength, Dexterity, Vitality (health) and Intelligence, each
+    from 0 to 10. The stat setting will turn off all challenges.
+  - Observer: watch the others play without affecting the run. You are invisible,
+    can't be hurt, never reveal the map, don't count towards enemy health and
+    damage, and nobody waits for you at an exit. You can't use anything or start a
+    run, so someone else has to play. Your health shows as 0/0 with a dead
+    player's skull. You start each run following a player, but can detach and fly
+    around on your own.
 
-Progress popups
-- 20 more challenges show progress, such as "3/10 laps" or "Part 1/2 done".
-- One-run and one-level challenges show a red "Failed" popup when you can't finish
-  them any more. Iron Man shows it when the streak breaks.
-- New Cosmetic setting, "Show progress in challenge notifications", on by default.
+Random characters
+- New options in the in-game V Ultra menu, off by default (every skill tree
+  allowed). Using either turns off all challenges, modded ones too:
+  - Random Skill Tree Pool: choose which skill trees Random characters can roll,
+    like the background pool. In co-op the host's list is used for everyone.
+  - Random class: only one weapon skill tree. Random characters roll at most one
+    of Archery, Dagger, Sword, Wand, Fist Weapon, Rod, Club or Axe.
 
-Challenges page
-- New "Hide Uncompleted" checkbox.
-- 95 challenges have fold-down buttons to show their story.
+Christmas event
+- New option in the in-game V Ultra menu, off by default: Disable Regular
+  Christmas Event. It turns off the Christmas event the game starts by itself from
+  December 21 to 31. Requires lobby restart to remove the event. Challenges still
+  count with it.
 
-Settings and challenge rules
-- In-game menu stars mark settings that stop challenges recording: blue for vanilla
-  only, red for modded.
-
-New feature
-- Emoji Wheel button in Options: rearrange the wheel and add the game's four hidden
-  emojis (heart, crossed swords, flaming sword and poop). Players without the mod
-  see them too.
-
-Fixes
-- Crash when spending a skill point or pressing Up in the skill tree menu after
-  switching to a character with fewer skill trees.
-- Lost Adventurer's music getting stuck after using the F11 warp during his fight.
-- vultra.log no longer grows forever. Each launch starts a new one and keeps the
-  previous as vultra_old.log.
+Fixed
+- Pressing swap cancels a charging rod, sword, club or fist attack again, as in
+  the normal game (broken since v1.5). It now cancels the Woodsman's charged axe
+  swing too.
 
 Older release notes: https://github.com/ValiantWafer/VUltra/releases
 

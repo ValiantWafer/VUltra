@@ -383,6 +383,12 @@ static volatile bool g_randHealth = false;       // [player] random_health: Rand
 // The Woodsman: a new class (Player::PlayerClass 7) that borrows the Houndmaster's look. See "Woodsman class".
 static const int CLASS_BEASTMASTER = 4;          // the Houndmaster ("Ranger" in the game's files)
 static const int CLASS_WOODSMAN    = 7;          // one past CLASS_RANDOM (6); the net state has 4 bits for it
+static const int CLASS_DOG         = 8;          // 8 to 11: the dog of the player in slot 0 to 3 (dog_player.h)
+static bool is_dog_class(int cls) { return (cls & ~3) == CLASS_DOG; }
+static const int CLASS_CUSTOM      = 12;         // only in the class list: what is made has the base class picked in it (custom_class.h)
+static const int CLASS_OBSERVER    = 13;         // watches the others play (custom_class.h)
+static bool cus_is(const void* player);          // a character made as Custom
+static bool cus_edited(const void* player);      // and with stats that aren't its class's
 static volatile int g_woodsmanAxeLevel = 0;      // [player] woodsman_axe_level: Axe tree starts at this level (0-4, testing)
 static volatile int g_woodsmanBomberLevel = 0;   // [player] woodsman_bomber_level: Bomber tree starts at this level (0-4, testing)
 static volatile int g_woodsmanBrutalistLevel = 0; // [player] woodsman_brutalist_level: Brutalist tree start level (0-4, testing)
@@ -705,7 +711,7 @@ static void __fastcall det_updateStats(void* self, void* /*edx*/, int a, int b) 
     if (cls < 0 || cls > 7) return;                                           // sanity: a real player
     float* maxHp = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(self) + 0x110);
     if (*maxHp < 5.0f) return;                                                // skip uninitialized/doll objects
-    if (g_randHealth && *(reinterpret_cast<uint8_t*>(self) + 0x350) != 0 && cls <= 6) {   // Random chars only
+    if (g_randHealth && *(reinterpret_cast<uint8_t*>(self) + 0x350) != 0 && cls <= 6 && !cus_is(self)) {   // Random chars only
         HpSlot* sl = hp_slot_for(self);
         *maxHp = sl->target;                                                  // pin max HP every frame
         float* hp = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(self) + 0x10c);
@@ -913,6 +919,11 @@ static bool g_wispCurse = true;          // re-enable the Wisp Curse background
 static int  g_replaceBg = 5;             // sacrifice background to overwrite (5 = Illiterate)
 static volatile int g_maxBackgrounds = 1; // [backgrounds] max_backgrounds: picks per character (0 = no limit)
 static volatile bool g_woodsmanOn = true;       // [player] woodsman_class: the Woodsman is in the class list
+static volatile bool g_dogOn = false;           // other players can pick to be a Houndmaster's dog. Off for now, with no setting: still buggy (see dog_player.h)
+static bool g_dogReady = false;                 // its hooks are in
+static volatile bool g_customOn = true;         // [player] custom_class: Custom is in the class list
+static volatile bool g_customStats = false;     // [player] custom_stats: a Custom character's stats can be changed
+static volatile bool g_observerOn = true;       // [player] observer_class: Observer is in the class list
 static volatile bool g_modBgOn[5] = { true, true, true, true, true };   // [backgrounds] bg_*: the mod's own types from 32 up are offered
 static volatile uint64_t g_bgRandPool = ~0ull;       // [random_backgrounds]: bit t = Random may roll type t
 static volatile bool g_forceWispCurse = false;  // force the Wisp Curse floor effect for everyone (host)
@@ -933,6 +944,8 @@ static volatile bool g_keepEnchants = true;   // [mage] self-enchant buffs (fire
 static volatile bool g_fixCampRevive = true;   // [mage] fix_campfire_revive: a campfire revive of a player who is still loading reaches them (det_graveState), and a death as the level ends gets a grave (det_playerInput)
 static volatile bool g_fixCampTeleport = true;   // [mage] fix_campfire_teleport: teleports at a campfire never leave you under its floor (det_randomSpot, camp_unsafe_spot)
 static volatile bool g_voidItems = false;   // [balance] save_void_items: keys and rune orbs that fall into the void come back at the exit (void_item_rescue)
+static volatile int  g_treeBans = 0;         // [random_trees]: bit t = Random characters never roll skill tree t (AffinityType)
+static volatile bool g_randOneWeapon = false;  // [player] random_one_weapon: at most one weapon skill tree in a Random roll
 static volatile bool g_toastAgain = true, g_toastCheated = false;   // [cosmetic] toast_completed_again / toast_not_recorded: those challenge notifications show
 static volatile bool g_toastParts = true;        // [cosmetic] toast_progress: the ones about progress, and "Failed"
 static volatile bool g_fixBowAim = true;   // [mage] fix_bow_aim: a melee button let go unseen no longer locks a bow's aim (det_meleeHeld)
@@ -979,6 +992,7 @@ static const char* const ENEMY_HEALTH_KEYS[EC_COUNT] = { "basic_enemy_health", "
 static const char* const ENEMY_DAMAGE_KEYS[EC_COUNT] = { "basic_enemy_damage", "elite_damage", "boss_damage" };
 static volatile bool g_eventHalloween       = false;  // [events] halloween_event: the cut Halloween theme on a run's first Caves floor
 static volatile bool g_eventChristmas       = false;  // [events] christmas_event: snow in the starting area whatever the date
+static volatile bool g_noDateChristmas      = false;  // [events] disable_regular_christmas: no snow from the game's own date check
 // g_randWeaponMatch declared up with the mage weapon flags (used by det_mageWand)
 static volatile long g_loopCount = 0;    // loops completed THIS run (0 on a fresh run); loop number = g_loopCount + 1
 static volatile int  g_fairyStack = 0;        // stack campfire fairy blessings: +5 max HP per FAIRY, not per biome
@@ -1012,7 +1026,7 @@ static void* volatile g_lastServer = nullptr;  // the Server that ran that step 
 // only takes the host keys its own build reads (parse_host_cfg), so a key one side lacks stays the client's
 // own. Bump the minor (1.7.0) on any change that an older build can't follow (a new net format, a key whose
 // meaning changed).
-static const char* const VULTRA_VERSION = "1.7.3";
+static const char* const VULTRA_VERSION = "1.8.0";
 static bool vultra_compat(const char* v) {
     int a = -1, b = -1, x = -2, y = -2;
     if (!v || sscanf_s(v, "%d.%d", &a, &b) != 2) return false;
@@ -1020,7 +1034,7 @@ static bool vultra_compat(const char* v) {
     return a == x && b == y;
 }
 struct CfgKV { char key[40]; char val[24]; };
-static const int CFG_MAX = 128;
+static const int CFG_MAX = 256;
 static CfgKV g_cfgSnap[CFG_MAX]; static int g_cfgSnapN = 0;   // last load_config's effective values
 static const char* g_cfgSnapSec[CFG_MAX];                     // each one's ini section (for vultra_synced.ini)
 static CfgKV g_cfgOvr[CFG_MAX];  static int g_cfgOvrN = 0;    // host's values (client only)
@@ -1066,6 +1080,7 @@ static const char* cfg_stock_find(const char* key) {
     if (!g_cfgVanilla) return nullptr;
     if (!cfg_is_synced(key) && _stricmp(key, "test_warp") != 0) return nullptr;   // kept
     for (const auto& e : g_cfgStock) if (_stricmp(e.key, key) == 0) return e.val;
+    if (!_strnicmp(key, "rtree_", 6)) return "1";   // [random_trees]
     return "0";
 }
 static const char* cfg_ovr_find(const char* key) {
@@ -1104,10 +1119,38 @@ static const char* const RBG_KEYS[37] = { "rbg_none", "rbg_strong", "rbg_experie
     "rbg_cursed_adherent", "rbg_acolyte_of_light", "rbg_acolyte_of_chaos", "rbg_faithless_heathen",
     "rbg_well_read", "rbg_dasher", "rbg_made_for_bloodshed", "rbg_more_experienced", "rbg_wandslinger" };
 
+// [random_trees] keys by skill tree (AffinityType). Unlike the backgrounds these are synced: each player's own game rolls
+// their trees, with the host's list.
+static const struct { int type; const char* key; } RTREE_KEYS[] = {
+    { 0, "rtree_acrobatics" },
+    { 1, "rtree_alchemy" },
+    { 2, "rtree_archery" },
+    { 3, "rtree_spellcaster" },
+    { 5, "rtree_enchant" },
+    { 11, "rtree_shadow" },
+    { 12, "rtree_dagger" },
+    { 13, "rtree_sword" },
+    { 14, "rtree_wand" },
+    { 15, "rtree_holy" },
+    { 16, "rtree_defense" },
+    { 18, "rtree_fist_weapon" },
+    { 19, "rtree_berserk" },
+    { 20, "rtree_animal" },
+    { 21, "rtree_rod" },
+    { 22, "rtree_pet_bond" },
+    { 23, "rtree_pet_offense" },
+    { 24, "rtree_pet_utility" },
+    { 25, "rtree_club" },
+    { 26, "rtree_axe" },
+    { 27, "rtree_bomber" },
+    { 28, "rtree_brutalist" },
+    { 29, "rtree_scavenger" },
+};
+
 // ---- Challenges: the settings they need ----------------------------------
 // The vanilla challenges need the normal game: each of these settings within lo..hi, and Random's whole stock background
 // pool on (the modded ones don't need Illiterate in it: rbg_required). Left out are the settings that do nothing then (what a loop carries over), keeping Enchant buffs at the
-// campfire and the Spirits, campfire revive and Thor's Hammer fixes (quality of life), the Christmas event (harmless) and the cosmetic, other chat and lobby ones. Each set of challenges needs these with
+// campfire and the Spirits, campfire revive and Thor's Hammer fixes (quality of life), the Christmas event and turning off the game's own (harmless) and the cosmetic, other chat and lobby ones. Each set of challenges needs these with
 // the changes in CHAL_SET_NEEDS. load_config sets g_chalUnmet from the values in use, so a client is judged by the
 // host's. The Challenges page's button writes `set` for the ones that are off (chal_settings_apply).
 static const int CS_FREE = -1;
@@ -1142,7 +1185,19 @@ static const ChalNeed CHAL_NEEDS[] = {
     { "difficulty", "boss_health", 100, 100, "100" }, { "difficulty", "boss_damage", 100, 100, "100" },
     { "events", "halloween_event", 0, 0, "0" },
     { "mage", "wand_zero_charges", 0, 0, "0" }, { "balance", "save_void_items", 0, 0, "0" },
+    // The Random class limits: no row in CHAL_SET_NEEDS, so they turn off every challenge.
+    { "player", "random_one_weapon", 0, 0, "0" },
+    { "random_trees", "rtree_acrobatics", 1, 1, "1" }, { "random_trees", "rtree_alchemy", 1, 1, "1" }, { "random_trees", "rtree_archery", 1, 1, "1" },
+    { "random_trees", "rtree_spellcaster", 1, 1, "1" }, { "random_trees", "rtree_enchant", 1, 1, "1" }, { "random_trees", "rtree_shadow", 1, 1, "1" },
+    { "random_trees", "rtree_dagger", 1, 1, "1" }, { "random_trees", "rtree_sword", 1, 1, "1" }, { "random_trees", "rtree_wand", 1, 1, "1" },
+    { "random_trees", "rtree_holy", 1, 1, "1" }, { "random_trees", "rtree_defense", 1, 1, "1" }, { "random_trees", "rtree_fist_weapon", 1, 1, "1" },
+    { "random_trees", "rtree_berserk", 1, 1, "1" }, { "random_trees", "rtree_animal", 1, 1, "1" }, { "random_trees", "rtree_rod", 1, 1, "1" },
+    { "random_trees", "rtree_pet_bond", 1, 1, "1" }, { "random_trees", "rtree_pet_offense", 1, 1, "1" }, { "random_trees", "rtree_pet_utility", 1, 1, "1" },
+    { "random_trees", "rtree_club", 1, 1, "1" }, { "random_trees", "rtree_axe", 1, 1, "1" }, { "random_trees", "rtree_bomber", 1, 1, "1" },
+    { "random_trees", "rtree_brutalist", 1, 1, "1" }, { "random_trees", "rtree_scavenger", 1, 1, "1" },
     { "player", "woodsman_class", 0, 0, "0" }, { "player", "god_cursed_bomb", 0, 0, "0" },
+    { "player", "custom_class", 0, 0, "0" }, { "player", "observer_class", 0, 0, "0" },
+    { "player", "custom_stats", 0, 0, "0" },   // no row in CHAL_SET_NEEDS: it turns off every challenge
     { "player", "random_match_weapon", 0, 0, "0" }, { "player", "random_archery_bow", 0, 0, "0" }, { "player", "random_health", 0, 0, "0" },
     { "player", "random_woodsman_trees", 0, 0, "0" }, { "player", "random_tree_count", 4, 4, "4" },
     { "player", "say_random_roll", 0, 0, "0" },   // tells you what Random rolled while you can still roll again
@@ -1182,6 +1237,7 @@ static bool chal_set_peers(int set) { return chal_set_rule(set) || set == CS_RAG
 struct ChalSetNeed { unsigned sets; const char* key; int lo, hi; const char* set; };
 static const ChalSetNeed CHAL_SET_NEEDS[] = {
     { CS_ALL_MODDED, "woodsman_class", CS_FREE }, { CS_ALL_MODDED, "random_woodsman_trees", CS_FREE },
+    { CS_ALL_MODDED, "custom_class", CS_FREE }, { CS_ALL_MODDED, "observer_class", CS_FREE },
     { CS_ALL_MODDED, "new_elites", CS_FREE }, { CS_ALL_MODDED, "gentle_shrine_break", CS_FREE },
     { CS_ALL_MODDED, "bg_well_read", CS_FREE }, { CS_ALL_MODDED, "bg_dasher", CS_FREE },
     { CS_ALL_MODDED, "bg_made_for_bloodshed", CS_FREE }, { CS_ALL_MODDED, "bg_more_experienced", CS_FREE },
@@ -1337,6 +1393,7 @@ static void load_config() {
     }
     g_eventHalloween = cfg_int("events", "halloween_event", 0, g_iniPath) != 0;
     g_eventChristmas = cfg_int("events", "christmas_event", 0, g_iniPath) != 0 && !g_eventHalloween;   // one at a time, also in a hand-edited ini
+    g_noDateChristmas = cfg_int("events", "disable_regular_christmas", 0, g_iniPath) != 0;
     g_keepEnchants = cfg_int("mage", "keep_enchants_at_campfire", 1, g_iniPath) != 0;
     g_fixCampRevive = cfg_int("mage", "fix_campfire_revive", 1, g_iniPath) != 0;   // live-toggleable (host)
     g_fixCampTeleport = cfg_int("mage", "fix_campfire_teleport", 1, g_iniPath) != 0;   // live-toggleable, synced (each game moves its own player)
@@ -1394,6 +1451,9 @@ static void load_config() {
     g_randArcheryBow = cfg_int("player", "random_archery_bow", 1, g_iniPath) != 0;  // Archery tree -> +bow +30 arrows
     g_randHealth = cfg_int("player", "random_health", 0, g_iniPath) != 0;  // random max HP 60..100 for Random chars
     g_woodsmanOn = cfg_int("player", "woodsman_class", 1, g_iniPath) != 0;  // read as a lobby's class list is built
+    g_customOn = cfg_int("player", "custom_class", 1, g_iniPath) != 0;      // these are looked at each step in a lobby (dog_lobby)
+    g_observerOn = cfg_int("player", "observer_class", 1, g_iniPath) != 0;
+    g_customStats = cfg_int("player", "custom_stats", 0, g_iniPath) != 0;
     g_woodsmanAxeLevel = (int)cfg_int("player", "woodsman_axe_level", 0, g_iniPath);  // testing: Woodsman's Axe tree starts at 0-4
     if (g_woodsmanAxeLevel < 0) g_woodsmanAxeLevel = 0;
     if (g_woodsmanAxeLevel > 4) g_woodsmanAxeLevel = 4;
@@ -1425,6 +1485,12 @@ static void load_config() {
     g_randomTreeCount = (int)cfg_int("player", "random_tree_count", 4, g_iniPath);  // # skill trees a Random char rolls (stock 4)
     if (g_randomTreeCount < 0)  g_randomTreeCount = 0;
     if (g_randomTreeCount > 16) g_randomTreeCount = 16;   // candidate pool is 16 distinct affinity types
+    g_randOneWeapon = cfg_int("player", "random_one_weapon", 0, g_iniPath) != 0;
+    {
+        int bans = 0;
+        for (const auto& t : RTREE_KEYS) if (cfg_int("random_trees", t.key, 1, g_iniPath) == 0) bans |= 1 << t.type;
+        g_treeBans = bans;
+    }
     g_midgameSpectators = cfg_int("multiplayer", "allow_midgame_spectators", 0, g_iniPath) != 0;  // applied at startup (host)
     g_keepLobbyJoinable = cfg_int("multiplayer", "keep_lobby_joinable", 0, g_iniPath) != 0;       // applied at startup (host)
     g_portalCoop = cfg_int("multiplayer", "portal_coop", 1, g_iniPath) != 0;  // any player can use placed portals (both need the mod); live-toggleable
@@ -1449,9 +1515,9 @@ static void load_config() {
     g_ruleBombsOnly       = cfg_int("challenges", "bombs_only_damage", 0, g_iniPath) != 0;
     g_hostSync = GetPrivateProfileIntA("multiplayer", "host_settings_sync", 1, g_iniPath) != 0;  // never synced (local choice)
     {   // what a character is made with. A change clears the lobby's characters, so none stays that the settings wouldn't make now
-        const int made[] = { g_maxBackgrounds, g_modBgOn[0], g_modBgOn[1], g_modBgOn[2], g_modBgOn[3], g_modBgOn[4], g_woodsmanOn, g_cursedBomb,
+        const int made[] = { g_maxBackgrounds, g_modBgOn[0], g_modBgOn[1], g_modBgOn[2], g_modBgOn[3], g_modBgOn[4], g_woodsmanOn, g_customOn, g_customStats, g_observerOn, g_cursedBomb,
             g_startSkillPoints, g_startRegens, g_startAllBooks, g_startPotions, g_startAcolyteShirt, (int)g_startWeaponCats,
-            g_randWeaponMatch, g_randNoTreeDefault, g_randArcheryBow, g_randHealth, g_randWoodsmanTrees, g_randomTreeCount,
+            g_randWeaponMatch, g_randNoTreeDefault, g_randArcheryBow, g_randHealth, g_randWoodsmanTrees, g_randomTreeCount, g_treeBans, g_randOneWeapon,
             g_wandZeroCharges,
             g_ruleNoArmor, g_ruleNoWeapons, g_ruleNoBows, g_ruleNoBombs, g_ruleStartUnequipped, g_ruleNoStartItems, g_ruleNoStartSpells, g_ruleNoBackgrounds };
         static int was[sizeof(made) / sizeof(made[0])]; static uint64_t wasPool = 0; static bool read = false;
@@ -1821,8 +1887,8 @@ static void host_publish_locked(const char* why) {
     uint64_t lobby = g_hostLobby;
     void* m = lobby_mm(lobby);
     if (!m) return;
-    static char lastCfg[4096] = {0};
-    char cfg[4096] = {0};
+    static char lastCfg[8192] = {0};
+    char cfg[8192] = {0};   // as much as Steam takes
     if (g_hostSync) {
         size_t len = 0;
         for (int i = 0; i < g_cfgSnapN; i++) {
@@ -2023,7 +2089,7 @@ static void client_apply_from_lobby(const char* why) {
         client_clear_overrides(note);
         return;
     }
-    static char lastCfg[4096] = {0};
+    static char lastCfg[8192] = {0};
     if (g_cfgOvrActive && strcmp(cfg, lastCfg) == 0) return;   // nothing new for us
     static CfgKV parsed[CFG_MAX];
     AcquireSRWLockExclusive(&g_cfgLock);
@@ -2167,6 +2233,7 @@ static bool chat_cmd_lobby(void* server, int slot, MsvcString* reply) {
     chat_reply(reply, "The host is returning everyone to the lobby.");
     return true;
 }
+static bool dog_chat_cmd(int from, const char* args, MsvcString* reply);   // (dog_player.h)
 static bool __fastcall det_chatCmd(void* self, void* edx, MsvcString msg, int slot, MsvcString* reply) {
     // First word of the message, before the original frees it.
     char word[16] = {};
@@ -2174,8 +2241,12 @@ static bool __fastcall det_chatCmd(void* self, void* edx, MsvcString msg, int sl
     uint32_t n = 0;
     while (n < msg.size && p[n] != ' ' && n < sizeof(word) - 1) { word[n] = p[n]; n++; }
     const bool isLobby = (n == msg.size || p[n] == ' ') && _stricmp(word, "/lobby") == 0;
+    char dogArgs[16] = {};
+    const bool isDog = _stricmp(word, "/vudog") == 0;
+    if (isDog && n < msg.size) strncpy_s(dogArgs, p + n + 1, (std::min)((size_t)(msg.size - n - 1), sizeof(dogArgs) - 1));
     bool r = g_chatCmdTramp(self, edx, msg, slot, reply);
     if (!reply) return r;
+    if (isDog) return dog_chat_cmd(slot, dogArgs, reply);
     if (isLobby) return chat_cmd_lobby(self, slot, reply);
     // /help: add ours to the end of "List of commands: \nhelp, kick, ..."
     static const char kHelp[] = "List of commands: ";
@@ -2436,7 +2507,7 @@ static void __cdecl append_wisp(void* vp, int cls) {
         for (uint8_t* p = v[0]; p && p + 2 <= v[1]; p += 2) if (p[0] == BG_WOODSMAN) have = true;
         if (!have) bg_vec_insert(v, (uint8_t)BG_WOODSMAN, 1);
     }
-    if (cls == 6) {                                    // Random has no list (stock): its backgrounds are rolled
+    if (cls == 6 || is_dog_class(cls) || cls == CLASS_OBSERVER) {   // Random has no list (stock): its backgrounds are rolled. A dog has none
         if (v[0]) v[1] = v[0];
         return;
     }
@@ -2596,6 +2667,7 @@ static const size_t BGP_OFF_PM_HIDE  = 0x3331;   // drawCustomizeMenu draws noth
 static const size_t BGP_OFF_PM_AREA  = 0x3359;   // PlayerMenu::inClassSelectionArea
 static const size_t BGP_OFF_PM_EDIT  = 0x335a;   // the cursor is on the customize rows
 static const size_t BGP_OFF_PM_LIST  = 0x338c;   // availableBackgrounds: vector<pair<BackgroundType,bool>>
+static const size_t BGP_OFF_PM_NEWTEXT = 0x33dc; // set: the next draw builds the background's text again, else it keeps the last one
 static const size_t BGP_OFF_PM_SEL   = 0x33a8;   // selectedBackgroundIndex (-1 = none)
 static const size_t BGP_OFF_GE_MENUS = 0x310;    // GameEngine: vector<shared_ptr<PlayerMenu>>
 static const int    BGP_COLS = 5, BGP_ROWS = 5, BGP_CELL = 24, BGP_SHOWN = BGP_COLS * BGP_ROWS;
@@ -3382,6 +3454,8 @@ static void bg_pick_press(void* self, void* edx, pmVoid_t stock) {
 static bool ascetic_press(void* menu, int key);   // (Ascetic: confirm before breaking the vow, below)
 static void mb_menu_attack(uint8_t* m, void* edx, pmVoid_t stock);          // (Spell Binds, below)
 static void mb_menu_move(uint8_t* m, void* edx, int dir, pmVoid_t stock);
+static bool cus_press(void* menu, int key);          // (custom_class.h) 0 left, 1 right, 2 up, 3 down, 4 confirm, 5 back
+static void cus_bg_picked(uint8_t* m);
 static uint8_t* g_asceticAttackMenu = nullptr;
 // The skill tree page's cursor (which tree is picked) is never reset for a new character, and the game only
 // corrects it on Down, on Right or when the page's tooltip shows. After a character with more trees it points past
@@ -3404,17 +3478,21 @@ static bool tree_cursor_fix(void* self) {
 static void __fastcall det_bgAttack(void* self, void* edx) {
     if (ascetic_press(self, 1)) return;              // ASK_CONFIRM: a vow question took it
     if (tree_cursor_fix(self)) return;
+    if (cus_press(self, 4)) return;
     g_asceticAttackMenu = static_cast<uint8_t*>(self);
-    if (static_cast<uint8_t*>(self)[0x3359]) bg_pick_press(self, edx, g_bgAttackTramp);   // the class picker
+    if (static_cast<uint8_t*>(self)[0x3359]) { bg_pick_press(self, edx, g_bgAttackTramp); cus_bg_picked(static_cast<uint8_t*>(self)); }   // the class picker
     else mb_menu_attack(static_cast<uint8_t*>(self), edx, g_bgAttackTramp);
     g_asceticAttackMenu = nullptr;
 }
 static void __fastcall det_bgJump(void* self, void* edx) {
     if (ascetic_press(self, 2)) return;              // ASK_BACK (in the inventory jump grabs the item)
+    if (cus_press(self, 4)) return;
     bg_pick_press(self, edx, g_bgJumpTramp);
+    cus_bg_picked(static_cast<uint8_t*>(self));
 }
 static void __fastcall det_bgDown(void* self, void* edx) {
     if (ascetic_press(self, 0)) return;              // ASK_SWITCH
+    if (cus_press(self, 3)) return;
     uint8_t* m = static_cast<uint8_t*>(self);
     if (m && bgp_on_grid(m) && *reinterpret_cast<int*>(m + BGP_OFF_PM_CURY) == BGP_BOTTOM_ROW) {
         BgPick* st = bgpick_for(m);
@@ -3427,6 +3505,7 @@ static void __fastcall det_bgDown(void* self, void* edx) {
 }
 static void __fastcall det_bgUp(void* self, void* edx) {
     if (ascetic_press(self, 0)) return;              // ASK_SWITCH
+    if (cus_press(self, 2)) return;
     if (tree_cursor_fix(self)) return;
     uint8_t* m = static_cast<uint8_t*>(self);
     if (m && bgp_on_grid(m) && *reinterpret_cast<int*>(m + BGP_OFF_PM_CURY) == BGP_TOP_ROW) {
@@ -3440,15 +3519,36 @@ static void __fastcall det_bgUp(void* self, void* edx) {
 }
 // drawCustomizeMenu runs on the main thread only, so one saved state is enough.
 static struct { uint8_t* menu; uint8_t* b0; uint8_t* e0; int sel0; int shift; } g_bgDraw;
+static void cus_normal(uint8_t* m);                  // (custom_class.h)
+static void dog_draw_skin(const uint8_t* m, float x, float y, void* target);   // (dog_player.h)
+static bool dog_picking(const uint8_t* m);
+static bool g_dogNoSkins = false;                    // the menu being drawn is on a dog: det_dogSkins leaves the skins out
+static void cus_draw(uint8_t* m, float x, float y, void* target);
+static bool cus_covers(const uint8_t* m);
+static bool cus_shows_background(const uint8_t* m);
+static void cus_text_now(uint8_t* m, int what);
 static void __cdecl bg_draw_pre(uint8_t* m) {
     g_bgDraw.menu = nullptr;
     if (!m) return;
+    g_dogNoSkins = dog_picking(m);
+    cus_normal(m);
     BgPick* st = bgpick_for(m);
     uint8_t** v = reinterpret_cast<uint8_t**>(m + BGP_OFF_PM_LIST);
     int& sel = *reinterpret_cast<int*>(m + BGP_OFF_PM_SEL);
     g_bgDraw.menu = m; g_bgDraw.b0 = v[0]; g_bgDraw.e0 = v[1]; g_bgDraw.sel0 = sel; g_bgDraw.shift = -1;
+    const bool covered = cus_covers(m);
+    if (covered) {
+        const bool shows = cus_shows_background(m);
+        cus_text_now(m, shows ? sel + 2 : 1);
+        if (!shows) sel = -1;                                // Custom's own text is where the picked background's would go
+    } else cus_text_now(m, 0);
     if (st->n <= BGP_SHOWN) return;
-    const int sh = st->scroll * BGP_COLS;
+    int row = st->scroll;
+    if (covered && sel >= 0) {                               // the grid is hidden: any rows with the picked one, for its text
+        row = sel / BGP_COLS;
+        if (row > bgp_max_scroll(st->n)) row = bgp_max_scroll(st->n);
+    }
+    const int sh = row * BGP_COLS;
     v[0] = g_bgDraw.b0 + sh * 2;
     if (v[1] > v[0] + BGP_SHOWN * 2) v[1] = v[0] + BGP_SHOWN * 2;
     sel = (sel >= sh && sel < sh + BGP_SHOWN) ? sel - sh : -1;
@@ -3466,9 +3566,12 @@ static void __cdecl bg_draw_post(uint8_t* m, float x, float y, void* target) {
     if (g_bgDraw.shift >= 0) {
         uint8_t** v = reinterpret_cast<uint8_t**>(m + BGP_OFF_PM_LIST);
         v[0] = g_bgDraw.b0; v[1] = g_bgDraw.e0;
-        *reinterpret_cast<int*>(m + BGP_OFF_PM_SEL) = g_bgDraw.sel0;
     }
+    *reinterpret_cast<int*>(m + BGP_OFF_PM_SEL) = g_bgDraw.sel0;
     g_bgDraw.menu = nullptr;
+    if (g_dogNoSkins) dog_draw_skin(m, x, y, target);
+    cus_draw(m, x, y, target);
+    if (cus_covers(m)) return;                         // Custom's own page is over the grid
     const BgPick* st = bgpick_find(m);
     if (!st || st->n <= BGP_SHOWN || !target || m[BGP_OFF_PM_HIDE]) return;
     const int rows = bgp_rows(st->n), ms = bgp_max_scroll(st->n);
@@ -3543,6 +3646,10 @@ static bool bg_call_over(uintptr_t rva, int len, void* stub);   // (Stubs, below
 // (g_bgHostOk), so an unmodded host never sees the marker. The count is 8 bits, so trees + 1 + extras stay
 // at 255 or fewer.
 static const uint8_t BGX_MARK = 0xFE;
+static const uint8_t CUS_MARK = 0xFD;             // before it, for a Custom character: this, the base class, the stats (STR DEX VIT INT)
+static const int CUS_SENT = 6;                    // how many that is
+static int  cus_send(const uint8_t* m, int* out);   // (custom_class.h)
+static void cus_recv(const uint8_t* menu, const int* sent);
 static const size_t  BGP_OFF_PM_TREES = 0x33bc;   // vector<AffinityType> (begin, end, cap)
 static int      g_bgSendBuf[256];
 static uint8_t* g_bgSendMenu = nullptr;
@@ -3551,14 +3658,16 @@ static void drop_woodsman_trees(void* menu);      // (Random characters, below)
 static void __cdecl bg_send_swap(uint8_t* m) {    // (main thread, inside sendInputToServer)
     g_bgSendMenu = nullptr;
     if (m && !bg_server_ours()) drop_woodsman_trees(m);   // an unmodded host can't build them
-    if (!m || !bg_server_ours() || bg_max_picks() == 1) return;
+    if (!m || !bg_server_ours()) return;
+    int cus[CUS_SENT]; const int nCus = cus_send(m, cus);
     uint8_t ex[256];
-    const int k = bg_menu_extras(m, ex);
-    if (k < 1) return;
+    const int k = bg_max_picks() == 1 ? 0 : bg_menu_extras(m, ex);
+    if (k < 1 && !nCus) return;
     int** v = reinterpret_cast<int**>(m + BGP_OFF_PM_TREES);
     int n = 0;
     for (int* it = v[0]; it && it < v[1] && n < 200; ++it) g_bgSendBuf[n++] = *it;
-    g_bgSendBuf[n++] = BGX_MARK;
+    for (int i = 0; i < nCus; i++) g_bgSendBuf[n++] = cus[i];
+    if (k > 0) g_bgSendBuf[n++] = BGX_MARK;
     for (int i = 0; i < k && n < 255; i++) g_bgSendBuf[n++] = ex[i];
     g_bgSendSaved[0] = v[0]; g_bgSendSaved[1] = v[1];
     v[0] = g_bgSendBuf; v[1] = g_bgSendBuf + n;
@@ -3610,6 +3719,12 @@ static void __cdecl bg_recv_strip(const uint8_t* menu, int** v) {   // (server t
     if (!menu || !v || !v[0]) return;
     BgMask extra = {};
     for (int* it = v[0]; it < v[1]; ++it) {
+        if ((*it & 0xff) == CUS_MARK && v[1] - it >= CUS_SENT) {   // cut out: what follows moves up
+            cus_recv(menu, it);
+            memmove(it, it + CUS_SENT, (v[1] - it - CUS_SENT) * sizeof(int));
+            v[1] -= CUS_SENT;
+            if (it >= v[1]) break;
+        }
         if ((*it & 0xff) != BGX_MARK) continue;
         const int mx = g_maxBackgrounds;           // the host's limit rules (0 = none)
         int k = 0;
@@ -4557,12 +4672,12 @@ static void apply_random_tree_count() {
 // (see above). Overwrite it with the AFFINITY_NO_TREES marker. If the count was changed between the
 // patch and this roll, the list length won't be 1, so we leave it alone.
 typedef void (__fastcall *randomizeAff_t)(void* self, void* edx);
-static void reroll_with_woodsman_trees(void* menu);   // Woodsman trees in the Random pool (below)
+static void reroll_trees(void* menu);   // the Random pool (below)
 static randomizeAff_t g_randomizeAffTramp = nullptr;
 static void roll_rolled(uint8_t* menu);   // debug: say the roll in chat (below)
 static void __fastcall det_randomizeAffinities(void* self, void* edx) {
     g_randomizeAffTramp(self, edx);
-    reroll_with_woodsman_trees(self);
+    reroll_trees(self);
     if (!self) return;
     if (g_randomTreeCount == 0) {
         int** vec = reinterpret_cast<int**>(reinterpret_cast<uint8_t*>(self) + OFF_MENU_ROLLED_AFFS);
@@ -5111,10 +5226,11 @@ static void __cdecl hurt_log(void* p) {
            geGO, geGC, geGOT);
 }
 static bool bomber_spares_player(const uint8_t* player, const uint8_t* meta);   // Bomber tree (below)
+static bool dog_spared(const void* p, const uint8_t* meta);                     // (dog_player.h)
 // Player::hurt(meta) (thiscall, ret 4). Returns nonzero when the hit is dropped before Player::hurt runs.
 static int __cdecl player_hurt_pre(void* p, const uint8_t* meta) {
     hurt_log(p);
-    return bomber_spares_player(static_cast<const uint8_t*>(p), meta) ? 1 : 0;
+    return dog_spared(p, meta) || bomber_spares_player(static_cast<const uint8_t*>(p), meta) ? 1 : 0;
 }
 __declspec(naked) static void det_hurt() {
     __asm {
@@ -5320,10 +5436,10 @@ static void chal_note_build(const void* p, unsigned odd) {
     if (odd) { g_chalOdd[g_chalOddNext] = { p, odd }; g_chalOddNext = (g_chalOddNext + 1) % 32; }
     ReleaseSRWLockExclusive(&g_chalOddLock);
 }
-static bool chal_char_ok(const uint8_t* p, bool modded) {   // modded: the Woodsman, his trees and the mod's backgrounds are fine
+static bool chal_char_ok(const uint8_t* p, bool modded) {   // modded: the Woodsman, his trees, a dog player, an observer, a Custom character and the mod's backgrounds are fine
     const int bg = p[BGP_OFF_PLR_BG];
     if (bg == BG_WISPCURSE) return false;
-    if (!modded && (*reinterpret_cast<const int*>(p + 0x34c) == CLASS_WOODSMAN || bg >= 32 || bg == BG_WOODSMAN)) return false;
+    if (!modded && (*reinterpret_cast<const int*>(p + 0x34c) == CLASS_WOODSMAN || *reinterpret_cast<const int*>(p + 0x34c) >= CLASS_DOG || bg >= 32 || bg == BG_WOODSMAN)) return false;
     if (g_bgAny) for (int t = 1; t < 256; t++) if (t != bg && player_has_bg(p, t)) return false;
     unsigned odd = 0;
     AcquireSRWLockShared(&g_chalOddLock);
@@ -7800,10 +7916,14 @@ static const VmItem VM_ITEMS[] = {
     VM_CHECK("random_match_weapon", 0), VM_CHECK("random_no_tree_default", 1), VM_CHECK("random_archery_bow", 1),
     VM_CHECK("wand_zero_charges", 0), VM_CHECK("random_woodsman_trees", 0),
     VM_NUM("random_tree_count", 0, 0, 16, 1, nullptr),
+    VM_CHECK("random_one_weapon", 0),
     VM_NUM("max_backgrounds", 0, 0, 255, 1, nullptr),
-    VM_CHECK("woodsman_class", 0), VM_CHECK("bg_well_read", 0), VM_CHECK("bg_dasher", 0),
+    VM_CHECK("woodsman_class", 0),
+    VM_CHECK("custom_class", 0), VM_CHECK("custom_stats", 1), VM_CHECK("observer_class", 0),
+    VM_CHECK("bg_well_read", 0), VM_CHECK("bg_dasher", 0),
     VM_CHECK("bg_made_for_bloodshed", 0), VM_CHECK("bg_more_experienced", 0), VM_CHECK("bg_wandslinger", 0),
     VM_CHECK("halloween_event", 0), VM_CHECK("christmas_event", 0),   // turning one on turns the other off (vm_save)
+    VM_CHECK("disable_regular_christmas", 0),
     VM_SEC("RANDOM BACKGROUND POOL"),
     VM_NOTE("Which backgrounds Random characters can roll. In co-op the host's pool is used for everyone."),
     VM_HALF("rbg_none"), VM_HALF("rbg_strong"), VM_HALF("rbg_experienced"), VM_HALF("rbg_bookworm"), VM_HALF("rbg_survivor"),
@@ -7815,6 +7935,13 @@ static const VmItem VM_ITEMS[] = {
     VM_HALF("rbg_disciple_of_the_smith"), VM_HALF("rbg_disciple_of_the_scholar"), VM_HALF("rbg_cursed_adherent"),
     VM_HALF("rbg_acolyte_of_light"), VM_HALF("rbg_acolyte_of_chaos"), VM_HALF("rbg_faithless_heathen"), VM_HALF("rbg_well_read"),
     VM_HALF("rbg_dasher"), VM_HALF("rbg_made_for_bloodshed"), VM_HALF("rbg_more_experienced"), VM_HALF("rbg_wandslinger"),
+    VM_SEC("RANDOM SKILL TREE POOL"),
+    VM_NOTE("Which skill trees Random characters can roll. In co-op the host's pool is used for everyone."),
+    VM_HALF("rtree_acrobatics"), VM_HALF("rtree_alchemy"), VM_HALF("rtree_archery"), VM_HALF("rtree_spellcaster"), VM_HALF("rtree_enchant"),
+    VM_HALF("rtree_shadow"), VM_HALF("rtree_dagger"), VM_HALF("rtree_sword"), VM_HALF("rtree_wand"), VM_HALF("rtree_holy"),
+    VM_HALF("rtree_defense"), VM_HALF("rtree_fist_weapon"), VM_HALF("rtree_berserk"), VM_HALF("rtree_animal"), VM_HALF("rtree_rod"),
+    VM_HALF("rtree_pet_bond"), VM_HALF("rtree_pet_offense"), VM_HALF("rtree_pet_utility"), VM_HALF("rtree_club"), VM_HALF("rtree_axe"),
+    VM_HALF("rtree_bomber"), VM_HALF("rtree_brutalist"), VM_HALF("rtree_scavenger"),
     VM_SEC("MULTIPLAYER"),
     VM_CHECK("host_settings_sync", 0),
     VM_SEC("COSMETIC"),
@@ -9168,10 +9295,12 @@ static void install_more_buttons() {
     logmsg("[buttons] Spell Binds %s", ok ? "installed" : "FAILED");
 }
 
+static void dog_input(uint8_t* in);   // (dog_player.h)
 static void __fastcall det_inputStep(uint8_t* in, void*) {   // called from Client::handleInput, whose Client has this Input
     reinterpret_cast<void (__thiscall*)(void*)>(g_base + 0x001fc4e0)(in);
     g_vmKeyHit = g_mbReady && in ? mb_menu_keys(in) : 0;
     if (g_vmClient && in && *reinterpret_cast<uint8_t**>(g_vmClient + OFF_CLIENT_INPUT) == in) vm_pad_read(g_vmClient, in);
+    if (in) dog_input(in);   // a Houndmaster's Yes or No
     if (g_mbReady && in) { g_mbInput = in; mb_input(in); }
 }
 static void vm_ring(void* target, float x, float y, float w, float h, uint8_t cr, uint8_t cg, uint8_t cb) {
@@ -9600,8 +9729,12 @@ static void install_menu() {
     logmsg("[menu] click hook %s", g_mouseActionTramp ? "installed" : "FAILED");
     logmsg("[menu] controller %s", redirect_call(0x00150edb, g_base + 0x001fc4e0, (void*)&det_inputStep) ? "installed" : "FAILED");
 }
+static void dog_draw(void* target, uint8_t* client);   // (dog_player.h)
+static void obs_draw(void* target, uint8_t* client);   // (custom_class.h)
 static void __cdecl gui_overlays_draw(void* target, uint8_t* client) {   // over the HUD, under the pause menu
     vm_draw(target, client, VL_HUD);
+    dog_draw(target, client);
+    obs_draw(target, client);
     toast_draw(target, client);
 }
 static uintptr_t g_drawGuiFn = 0;
@@ -11186,7 +11319,7 @@ static void chal_won_runs(const uint8_t* const* ps, int n, bool phase2, bool har
         if (!chal_is(p, CLASS_KNIGHT, BG_NIMBLE) || r.strTop > r.str0 || chal_stat_tree(p, 0)) form = false;
         for (int t : SLOW_WEAPONS) if (r.worn[t >> 5] >> (t & 31) & 1) form = false;
         if (p[BGP_OFF_PLR_BG] != BG_BOOMERANG) coming = false;
-        if (!p[0x350] || p[BGP_OFF_PLR_BG] != BG_DEATHS_ACOLYTE) randos = false;   // Player::randomizedClass
+        if (!p[0x350] || cus_is(p) || p[BGP_OFF_PLR_BG] != BG_DEATHS_ACOLYTE) randos = false;   // Player::randomizedClass (a Custom character has it too)
         if (chal_is(p, CLASS_ROGUE, BG_WANTED) && (skin == 2 || skin == 3) && chal_tree_maxed(p, TREE_ARCHERY) && chal_tree_maxed(p, TREE_SHADOW)
             && !chal_any(r.worn, 45, 47) && !chal_any(r.worn, 89, 89) && !r.ring) tights |= 1;
         if (chal_is(p, CLASS_WILDLING, BG_VOW_ASCETIC) && !armed({ 55, 56, 57, 58, 59, 60, 61, 79, 80, 81 }) && chal_tree_maxed(p, TREE_STATS, 0)) tights |= 2;
@@ -11223,7 +11356,7 @@ static void chal_won_runs(const uint8_t* const* ps, int n, bool phase2, bool har
             if (g_batQuestRun == g_chalRun) chal_complete(CHAL_CANT_FIND, path, 0);
             if (phase2 && !g_padArms && chal_classes_differ(ps, n)) chal_complete(CHAL_PARTY_OF_ONE, path, 0);
         }
-        if (n == 2 && ps[0][0x350] && ps[1][0x350] && chal_all_living(ps, n)) chal_complete(CHAL_SAME, path, 0);   // Player::randomizedClass
+        if (n == 2 && ps[0][0x350] && ps[1][0x350] && !cus_is(ps[0]) && !cus_is(ps[1]) && chal_all_living(ps, n)) chal_complete(CHAL_SAME, path, 0);   // Player::randomizedClass
     }
     if (phase2 && chal_chess(ps, n)) chal_complete(CHAL_CHESS, path, 0);
     if (ok && n == 2)
@@ -12810,6 +12943,8 @@ static void woodsman_tick();
 static void woodsman_server_tick(void* server);
 static void menus_refresh_tick();          // Woodsman class (below)
 static void chars_tick(uint8_t* client);   // (Clearing the lobby's characters, below)
+static void dog_tick(uint8_t* ge, int side);   // (dog_player.h)
+static void obs_tick(uint8_t* ge, int side);   // (custom_class.h)
 static void chars_server_tick(void* server);
 static void menus_server_tick(void* server);
 static void test_frame(void* client);     // testharness.h: runs one step of a test script (inert without one)
@@ -12825,6 +12960,8 @@ static void __cdecl step_frame(void* client) {
     sunder_tick();             // Brutalist: put back enemy defense as Sunder stacks run out
     woodsman_tick();           // Brutalist: Momentum streaks and the Party afterimage
     if (client) chars_tick(static_cast<uint8_t*>(client));   // the lobby's characters after a setting they are made with changed
+    dog_tick(static_cast<uint8_t*>(g_ge), 0);   // a player who is a Houndmaster's dog: puts one on the other
+    obs_tick(static_cast<uint8_t*>(g_ge), 0);   // an observer: flies, or goes where the watched player is
     menus_refresh_tick();      // the lobby's lists after the Woodsman or a new background is turned on or off
     chal_run_tick();           // Challenges: the run's start, and whether it used debug cheats
     challenge_tick();          // Challenges: what reaches the Rust Fiend's arena
@@ -12987,6 +13124,8 @@ static void __cdecl server_step_frame(void* server) {
 #endif
     woodsman_server_tick(server);                 // the server's Party shadows, Momentum, Sunder (this thread)
     menus_server_tick(server);                    // a host: its menus' lists after the Woodsman or a new background was turned on or off
+    if (server) dog_tick(static_cast<uint8_t*>(server) + OFF_SERVER_GE, 1);   // a host: a player who is a Houndmaster's dog
+    if (server) obs_tick(static_cast<uint8_t*>(server) + OFF_SERVER_GE, 1);   // and one who only watches
     uefa_tick(static_cast<const uint8_t*>(server) + OFF_SERVER_GE);
     chal_server_look(static_cast<const uint8_t*>(server));   // Challenges: what everyone wears, and from where
     chars_server_tick(server);                    // a host: the lobby's characters after a setting they are made with changed
@@ -15187,11 +15326,16 @@ static void wandslinger_tree(uint8_t* p, bool on) {
     reinterpret_cast<affDelete_t>((*reinterpret_cast<void***>(old))[0])(old, nullptr, 1);
     logmsg("[bgnew] Wandslinger: player %p's tree %d is now %d", p, from, to);
 }
+static thread_local bool t_cusTrees = false;                                    // a Custom character with picked trees is being made (custom_class.h)
 static void __cdecl det_setStartingAffinities(void* player, void* ctrl) {
     g_setStartAffsTramp(player, ctrl);
     uint8_t* p = static_cast<uint8_t*>(player);
+    if (p && *reinterpret_cast<int*>(p + 0x34c) >= CLASS_DOG) {   // a dog has no trees: the Houndmaster has them. Nor has an observer
+        reinterpret_cast<void**>(p + OFF_PLAYER_AFFS)[1] = reinterpret_cast<void**>(p + OFF_PLAYER_AFFS)[0];
+        return;
+    }
     if (p && player_has_bg(p, BG_WANDSLINGER)) wandslinger_tree(p, true);
-    if (!p || *reinterpret_cast<int*>(p + 0x34c) != CLASS_WOODSMAN) return;
+    if (!p || *reinterpret_cast<int*>(p + 0x34c) != CLASS_WOODSMAN || (p[0x350] && t_cusTrees)) return;
     uint8_t* axe = make_axe_affinity();
     if (!axe) return;
     axe_initSkillStrings(axe, nullptr);
@@ -19450,27 +19594,37 @@ __declspec(naked) static void det_shrineUseItem() {
     }
 }
 
-// -- Random characters: the Woodsman's trees in the roll pool --
-// Re-rolls the list randomizeAffinities just made (same length) from the stock pool plus 26..29. As a client
-// of a host without the mod the stock roll stays: that host builds the character from this list, and its
-// getNewAffinity has no case for 26..29.
+// -- Random characters: the pool their skill trees are rolled from --
+// Re-rolls the list randomizeAffinities just made from the stock pool, plus 26..29 with random_woodsman_trees, without the
+// trees turned off in [random_trees], and with at most one weapon tree with random_one_weapon. The list gets shorter when
+// there aren't enough trees left. With none of those on the stock roll stays. So it does as a client of a host without the
+// mod: that host builds the character from this list, and its getNewAffinity has no case for 26..29.
 static uint32_t g_woodsRollSeed = 0;
-static void reroll_with_woodsman_trees(void* menu) {
-    if (!g_randWoodsmanTrees || !menu || !bg_server_ours()) return;
+static bool tree_is_weapon(int t) { return t == 2 || t == 12 || t == 13 || t == 14 || t == 18 || t == 21 || t == 25 || t == AFFINITY_AXE; }   // archery, dagger, sword, wand, fists, rod, club, axe
+static void reroll_trees(void* menu) {
+    const int bans = g_treeBans; const bool one = g_randOneWeapon;
+    if ((!g_randWoodsmanTrees && !bans && !one) || !menu || !bg_server_ours()) return;
     int** vec = reinterpret_cast<int**>(reinterpret_cast<uint8_t*>(menu) + OFF_MENU_ROLLED_AFFS);
     int* b = vec[0]; int* e = vec[1];
     if (!b || e <= b || (e == b + 1 && *b == AFFINITY_NO_TREES)) return;
     int pool[32]; int n = 0;
+    auto add = [&](int t) { if (!(bans >> t & 1)) pool[n++] = t; };
     static const int kStock[16] = { 0, 1, 2, 3, 5, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 25 };
-    for (int t : kStock) pool[n++] = t;
+    for (int t : kStock) add(t);
     if (!g_woodsRollSeed) g_woodsRollSeed = GetTickCount() ^ 0x2545f491u;
     auto next = [](uint32_t& s) { s = s * 1103515245u + 12345u; return (s >> 16) & 0x7fff; };
-    if (next(g_woodsRollSeed) % 6 == 0) { pool[n++] = 22; pool[n++] = 23; pool[n++] = 24; }   // as stock: 1 in 6
-    for (int t = AFFINITY_AXE; t <= AFFINITY_SCAVENGER; ++t) pool[n++] = t;
+    if (next(g_woodsRollSeed) % 6 == 0) { add(22); add(23); add(24); }   // as stock: 1 in 6
+    if (g_randWoodsmanTrees) for (int t = AFFINITY_AXE; t <= AFFINITY_SCAVENGER; ++t) add(t);
     for (int i = n - 1; i > 0; --i) { int j = next(g_woodsRollSeed) % (i + 1); int t = pool[i]; pool[i] = pool[j]; pool[j] = t; }
-    const int take = (int)(e - b) < n ? (int)(e - b) : n;
-    for (int i = 0; i < take; ++i) b[i] = pool[i];
-    logmsg("[random] rolled with Woodsman trees: %d %d %d %d", take > 0 ? b[0] : -1, take > 1 ? b[1] : -1, take > 2 ? b[2] : -1, take > 3 ? b[3] : -1);
+    const int want = (int)(e - b);
+    int took = 0; bool weapon = false;
+    for (int i = 0; i < n && took < want; ++i) {
+        if (one && tree_is_weapon(pool[i])) { if (weapon) continue; weapon = true; }
+        b[took++] = pool[i];
+    }
+    if (!took) b[took++] = AFFINITY_NO_TREES;   // never an empty list (see there)
+    vec[1] = b + took;
+    logmsg("[random] rolled %d of %d trees (banned 0x%x, one weapon %d): %d %d %d %d", took, want, bans, one, b[0], took > 1 ? b[1] : -1, took > 2 ? b[2] : -1, took > 3 ? b[3] : -1);
 }
 
 // A roll made before joining an unmodded host can still hold Woodsman trees. Each one is swapped, in the menu's
@@ -19643,11 +19797,9 @@ __declspec(naked) static void det_axeCharge() {   // at Player::attack 0x2d3612:
 }
 // Player::cancelAttack (stock: pressing swap, cycle-ranged or cycle-skill mid-swing cancels it, and so do a
 // few Player::step cases). It only clears Weapon+0x269 (swinging), not chargingAttack +0x28c, so a charged
-// swing stayed frozen on its charge frame and letting go did nothing (Player::stopAttack needs +0x269).
-// While a charged swing is held, a button press no longer cancels it: you keep charging and letting go
-// swings. Any other cancel also lets go of the charge, so the swing finishes instead of freezing. A
-// charging axe throw is the exception: every cancel cancels it, and so does pressing swap on its own
-// (det_handlePlayerInput).
+// axe swing stayed frozen on its charge frame and letting go did nothing (Player::stopAttack needs +0x269).
+// Every cancel lets go of the charge as well, and of the throw flag for a charging axe throw, so nothing is
+// thrown later. An axe's own swap press is handled in handle_player_input.
 typedef void (__fastcall *cancelAttack_t)(void* self, void* edx);
 static cancelAttack_t g_cancelAttackTramp = nullptr;
 static void __fastcall det_cancelAttack(void* self, void* edx) {
@@ -19658,7 +19810,7 @@ static void __fastcall det_cancelAttack(void* self, void* edx) {
     // (Weapon::endDaggerThrow, the catch, cancels too, just after the axe comes back: that's not a throw in the hand.)
     if (w && w[0x269] && w[0x28c] && w[0x2a5] && !w[0x2a6] && ret != 0x003f9973 && is_axe_weapon(w)) {
         // A charging axe throw is cancelled like any stock swing: the charge and the throw flag go too, so
-        // nothing is thrown later. (A charged swing keeps its charge, below.)
+        // nothing is thrown later.
         logmsg("[axe] throw cancelled (%s +0x%x, charge %d)", press ? "button press" : "game", static_cast<unsigned>(ret),
                w[0x28c] ? *reinterpret_cast<int*>(w + 0x294) : 0);
         w[0x28c] = 0; w[0x2a5] = 0;
@@ -19666,12 +19818,8 @@ static void __fastcall det_cancelAttack(void* self, void* edx) {
         return;
     }
     if (w && w[0x269] && w[0x28c]) {
-        if (press) {
-            logmsg("[axe] button press kept the charge (held %d frames)", *reinterpret_cast<int*>(w + 0x294));
-            return;
-        }
         w[0x28c] = 0;
-        logmsg("[axe] charge let go by a cancel (from +0x%x)", static_cast<unsigned>(ret));
+        if (!press) logmsg("[axe] charge let go by a cancel (from +0x%x)", static_cast<unsigned>(ret));
     }
     g_cancelAttackTramp(self, edx);
 }
@@ -19695,11 +19843,11 @@ static void handle_player_input(void* self, void* edx, void* in, int playerIdx, 
     auto isReleased = reinterpret_cast<inputAct_t>(g_base + 0x001fb490);
     if (!isHeld(in, nullptr, 8, ctrl)) return;                       // swap not held: stock handled it
     uint8_t* w = *reinterpret_cast<uint8_t**>(p + OFF_PLAYER_CURRWEAPON);
-    // Swap pressed while an axe throw is charging cancels the throw. Stock only cancels when the press
-    // actually switches an item (Player::cycleWeapon etc.), which with one weapon it doesn't.
+    // Swap pressed while an axe swing or throw is charging cancels it, as it does other weapons. Stock never
+    // gets there for an axe: Player::cycleWeapon leaves heavy weapons (props +0x5e, from the spear) alone.
     auto isPressed = reinterpret_cast<inputAct_t>(g_base + 0x001fb430);
-    if (w && w[0x269] && w[0x28c] && w[0x2a5] && !w[0x2a6] && !w[0x29c] && is_axe_weapon(w) && isPressed(in, nullptr, 8, ctrl)) {
-        logmsg("[axe] throw cancelled (swap pressed, charge %d)", *reinterpret_cast<int*>(w + 0x294));
+    if (w && w[0x269] && w[0x28c] && !w[0x2a6] && !w[0x29c] && is_axe_weapon(w) && isPressed(in, nullptr, 8, ctrl)) {
+        logmsg("[axe] %s cancelled (swap pressed, charge %d)", w[0x2a5] ? "throw" : "swing", *reinterpret_cast<int*>(w + 0x294));
         w[0x28c] = 0; w[0x2a5] = 0;
         g_cancelAttackTramp(p, nullptr);
         return;
@@ -19715,7 +19863,10 @@ static void handle_player_input(void* self, void* edx, void* in, int playerIdx, 
 }
 static void mb_shirt(uint8_t* ge, int playerIdx, int ctrl);     // (after det_useItemAt, below)
 static void mb_shirt_watch(uint8_t* ge, int playerIdx, int ctrl);
+static bool dog_handle_input(void* self, void* edx, void* in, int playerIdx, int ctrl);   // (dog_player.h)
+static bool obs_handle_input(void* self, void* edx, void* in, int playerIdx, int ctrl);   // (custom_class.h)
 static void __fastcall det_handlePlayerInput(void* self, void* edx, void* in, int playerIdx, int ctrl) {
+    if (dog_handle_input(self, edx, in, playerIdx, ctrl) || obs_handle_input(self, edx, in, playerIdx, ctrl)) return;
     // The buttons are for this PC's players in its own game. A host's server runs this too, for each client's input (Server::onReceiveInput):
     // there the buttons held here would act on the other players.
     if (!g_mbReady || self != g_ge || ctrl < 0 || ctrl > 3) { handle_player_input(self, edx, in, playerIdx, ctrl); return; }
@@ -20593,7 +20744,7 @@ static void install_axe_tree() {
         logmsg("[axe] throw aim arrow hook %s", g_playerDrawTramp ? "installed" : "FAILED");
         g_moveHorizTramp = reinterpret_cast<moveHorizontal_t>(install_detour(0x002cde30, (void*)&det_moveHorizontal, 5, pro, 5));
         logmsg("[axe] throw recoil hook %s", g_moveHorizTramp ? "installed" : "FAILED");
-        logmsg("[axe] cancel-keeps-charge hook %s, release-while-swap hook %s",
+        logmsg("[axe] cancel hook %s, release-while-swap hook %s",
                g_cancelAttackTramp ? "installed" : "FAILED", g_handleInputTramp ? "installed" : "FAILED");
     }
     const uint8_t p1[] = {0x8A,0x42,0x5C,0xC0,0xE8,0x07,0x24,0x01,0x74,0x35,0x80,0xBF,0xE8,0x09,0x00,0x00,0x00,0x74,0x73};
@@ -21234,17 +21385,32 @@ static void ascetic_draw(uint8_t* m, void* target) {
 // PlayerMenu's other buttons (attack, jump, up and down are hooked by the background picker, which asks first).
 typedef void (__fastcall *pmArg_t)(void* self, void* edx, int arg);
 typedef void (__fastcall *pmDraw_t)(void* self, void* edx, void* target);
-static pmVoid_t g_askLeftTramp = nullptr, g_askRightTramp = nullptr, g_askToggleTramp = nullptr;
+static pmVoid_t g_askLeftTramp = nullptr, g_askRightTramp = nullptr;
+typedef bool (__fastcall *pmToggle_t)(void* self, void* edx);   // true: a class was just picked
+static pmToggle_t g_askToggleTramp = nullptr;
+static bool dog_menu_toggle(uint8_t* m);                        // (dog_player.h)
+static void dog_draw_menu(uint8_t* m, void* target);
+static bool dog_hides_tabs(uint8_t* m);
+static void cus_closing(uint8_t* m);                            // (custom_class.h)
+static void cus_draw_title(uint8_t* m, void* target);
+static bool obs_no_tabs(const uint8_t* m);
 static pmArg_t  g_askCancelTramp = nullptr, g_askCycleTramp = nullptr;
 static pmDraw_t g_askDrawTramp = nullptr;
-static void __fastcall det_askLeft(void* self, void* edx)   { if (!ascetic_press(self, ASK_SWITCH)) mb_menu_move(static_cast<uint8_t*>(self), edx, 0, g_askLeftTramp); }
-static void __fastcall det_askRight(void* self, void* edx)  { if (!ascetic_press(self, ASK_SWITCH)) mb_menu_move(static_cast<uint8_t*>(self), edx, 1, g_askRightTramp); }
-static void __fastcall det_askToggle(void* self, void* edx) { ascetic_press(self, ASK_CLOSE); g_askToggleTramp(self, edx); }
-static void __fastcall det_askCancel(void* self, void* edx, int arg) { if (!ascetic_press(self, ASK_BACK)) g_askCancelTramp(self, edx, arg); }
+static void __fastcall det_askLeft(void* self, void* edx)   { if (!ascetic_press(self, ASK_SWITCH) && !cus_press(self, 0)) mb_menu_move(static_cast<uint8_t*>(self), edx, 0, g_askLeftTramp); }
+static void __fastcall det_askRight(void* self, void* edx)  { if (!ascetic_press(self, ASK_SWITCH) && !cus_press(self, 1)) mb_menu_move(static_cast<uint8_t*>(self), edx, 1, g_askRightTramp); }
+static bool __fastcall det_askToggle(void* self, void* edx) {
+    ascetic_press(self, ASK_CLOSE);
+    cus_closing(static_cast<uint8_t*>(self));
+    return dog_menu_toggle(static_cast<uint8_t*>(self)) ? false : g_askToggleTramp(self, edx);
+}
+static void __fastcall det_askCancel(void* self, void* edx, int arg) { if (!ascetic_press(self, ASK_BACK) && !cus_press(self, 5)) g_askCancelTramp(self, edx, arg); }
 static void __fastcall det_askCycle(void* self, void* edx, int arg)  { if (!ascetic_ask_for(self)) g_askCycleTramp(self, edx, arg); }
 static void __fastcall det_askDraw(void* self, void* edx, void* target) {
+    if (dog_hides_tabs(static_cast<uint8_t*>(self)) || obs_no_tabs(static_cast<uint8_t*>(self))) return;
     mb_draw_pre(static_cast<uint8_t*>(self));
     g_askDrawTramp(self, edx, target);
+    dog_draw_menu(static_cast<uint8_t*>(self), target);
+    cus_draw_title(static_cast<uint8_t*>(self), target);
     if (g_asceticAsk[0].menu || g_asceticAsk[1].menu || g_asceticAsk[2].menu || g_asceticAsk[3].menu)
         ascetic_draw(static_cast<uint8_t*>(self), target);
 }
@@ -21254,7 +21420,7 @@ static void install_ascetic_ask() {
     const uint8_t drawPro[6] = {0x53, 0x8B, 0xDC, 0x83, 0xEC, 0x08};       // push ebx; mov ebx,esp; sub esp,8
     g_askLeftTramp   = reinterpret_cast<pmVoid_t>(install_detour(0x0031b2d0, (void*)&det_askLeft, 5, pro5, 5));     // PlayerMenu::left
     g_askRightTramp  = reinterpret_cast<pmVoid_t>(install_detour(0x0031b610, (void*)&det_askRight, 5, pro5, 5));    // PlayerMenu::right
-    g_askToggleTramp = reinterpret_cast<pmVoid_t>(install_detour(0x0031d710, (void*)&det_askToggle, 5, pro5, 5));   // PlayerMenu::toggleMenu
+    g_askToggleTramp = reinterpret_cast<pmToggle_t>(install_detour(0x0031d710, (void*)&det_askToggle, 5, pro5, 5));   // PlayerMenu::toggleMenu
     g_askCancelTramp = reinterpret_cast<pmArg_t>(install_detour(0x0031c9c0, (void*)&det_askCancel, 6, pro6, 6));    // PlayerMenu::cancel(int)
     g_askCycleTramp  = reinterpret_cast<pmArg_t>(install_detour(0x0031db10, (void*)&det_askCycle, 5, pro5, 5));     // PlayerMenu::cycleView(int)
     g_askDrawTramp   = reinterpret_cast<pmDraw_t>(install_detour(0x00311240, (void*)&det_askDraw, 6, drawPro, 6)); // PlayerMenu::drawMenu(target)
@@ -21865,6 +22031,8 @@ __declspec(naked) static void det_introDate() {   // was: cmp eax, 0xb (tm_mon) 
         jne  no_snow
         cmp  byte ptr [g_eventChristmas], 0
         jne  snow
+        cmp  byte ptr [g_noDateChristmas], 0
+        jne  no_snow
         cmp  eax, 0xb
         jne  no_snow
         jmp  dword ptr [g_introDay]
@@ -21930,21 +22098,27 @@ static const uintptr_t RVA_VEC_ENUM_EMPLACE = 0x00045fd0;     // vector<enum>::_
 
 // PlayerMenu::reset: after the stock list is built, insert the Woodsman right after the Houndmaster (or
 // before Random if the Houndmaster is locked), keeping whatever class was selected selected.
-static void menu_add_woodsman(int** vec) {   // after the Houndmaster, or before Random
+static void menu_add_class(int** vec, int cls) {   // after the Houndmaster, or before Random. Custom and Observer: last
     int* b0 = vec[0];
     const int n = (int)(vec[1] - b0);
     int pos = n;
-    for (int i = 0; i < n; i++) if (b0[i] == CLASS_BEASTMASTER) { pos = i + 1; break; }
-    if (pos == n) for (int i = 0; i < n; i++) if (b0[i] == 6) { pos = i; break; }   // before Random
+    if (cls < CLASS_CUSTOM) for (int i = 0; i < n; i++) if (b0[i] == CLASS_BEASTMASTER) { pos = i + 1; break; }
+    if (pos == n && cls < CLASS_CUSTOM) for (int i = 0; i < n; i++) if (b0[i] == 6) { pos = i; break; }   // before Random
+    if (cls == CLASS_CUSTOM && n && b0[n - 1] == CLASS_OBSERVER) pos = n - 1;   // turned on again with Observer there
     if (vec[1] != vec[2]) {
         memmove(b0 + pos + 1, b0 + pos, (n - pos) * sizeof(int));
-        b0[pos] = CLASS_WOODSMAN;
+        b0[pos] = cls;
         vec[1]++;
     } else {
-        int val = CLASS_WOODSMAN;
+        int val = cls;
         reinterpret_cast<vecEmplace_t>(g_base + RVA_VEC_ENUM_EMPLACE)(vec, nullptr, b0 + pos, &val);
     }
 }
+static void dog_lists_stale();                                // (dog_player.h)
+static unsigned dog_choices(const uint8_t* ge, int slot);
+static bool cus_offered(int cls);                             // (custom_class.h) CLASS_CUSTOM or CLASS_OBSERVER
+static int  cus_icon_class();
+static void __cdecl cus_attrs(uint8_t* p);
 typedef void (__fastcall *menuReset_t)(void* self, void* edx, int a, int b, int c);
 static menuReset_t g_menuResetTramp = nullptr;
 // The class to keep is read from the list as it was BEFORE the stock reset: the stock one wraps the
@@ -21965,9 +22139,15 @@ static void __fastcall det_menuReset(uint8_t* self, void*, int a, int b, int c) 
     bool have = false;
     for (int i = 0; i < n; i++) if (b0[i] == CLASS_WOODSMAN) have = true;
     if (!have && !g_cfgVanilla && g_woodsmanOn) {   // an unmodded host has no Woodsman: the stock list
-        menu_add_woodsman(vec);
+        menu_add_class(vec, CLASS_WOODSMAN);
         ++n;
     }
+    for (int c : { CLASS_CUSTOM, CLASS_OBSERVER }) {
+        have = !cus_offered(c);
+        for (int i = 0; i < n; i++) if (vec[0][i] == c) have = true;
+        if (!have) { menu_add_class(vec, c); ++n; }
+    }
+    dog_lists_stale();   // the Houndmasters' dogs come back in at the next step
     int want = stockClass;
     for (int i = 0; i < n; i++) if (vec[0][i] == prevClass) { want = prevClass; break; }
     for (int i = 0; i < n; i++) if (vec[0][i] == want) { sel = (unsigned)i; break; }
@@ -21977,29 +22157,37 @@ static void __fastcall det_menuReset(uint8_t* self, void*, int a, int b, int c) 
         logmsg("[woodsman] menu reset: kept class %d (stock picked %d)", want, stockClass);
     }
 }
-// The Woodsman or a new background was turned on or off while in the lobby: put each menu's class and background
-// lists right at once (a new lobby's are built from the settings anyway). A menu on the Woodsman moves to the class before him.
+// The Woodsman or a new background was turned on or off while in the lobby, or a Houndmaster to be the dog of came or went: put each
+// menu's class and background lists right at once (a new lobby's are built from the settings anyway). A menu on a class that goes
+// moves to the class before it.
 // A host's server has its own menu for each player. It looks a pick up in that menu's lists (PlayerMenu::setOptions) and
 // keeps the one before when it isn't there, so without this the Woodsman came out as the class scrolled past on the way.
 static void menus_refresh(uint8_t* ge, const char* whose) {
     if (!ge || !*reinterpret_cast<void**>(ge + OFF_GE_LEVEL) || *reinterpret_cast<int*>(ge + OFF_FLOORINDEX) != 0) return;
     uint8_t* const* menus = reinterpret_cast<uint8_t* const*>(ge + BGP_OFF_GE_MENUS);   // vector<shared_ptr<PlayerMenu>>
+    int slot = -1;
     for (uint8_t* e = menus[0]; e && e + 8 <= menus[1]; e += 8) {
+        slot++;
         uint8_t* m = *reinterpret_cast<uint8_t**>(e);
         if (!m) continue;
         int** vec = reinterpret_cast<int**>(m + OFF_MENU_CLASSES);
         unsigned& sel = *reinterpret_cast<unsigned*>(m + OFF_MENU_CLASS_SEL);
         if (!vec[0] || vec[1] <= vec[0]) continue;
-        int n = (int)(vec[1] - vec[0]), at = -1;
+        int n = (int)(vec[1] - vec[0]);
         const int was = vec[0][sel % (unsigned)n];
         int cls = was;
-        for (int i = 0; i < n; i++) if (vec[0][i] == CLASS_WOODSMAN) at = i;
-        const bool want = g_woodsmanOn && !g_cfgVanilla;
-        if (want && at < 0) menu_add_woodsman(vec);
-        else if (!want && at >= 0 && n > 1) {
-            if (cls == CLASS_WOODSMAN) cls = vec[0][at > 0 ? at - 1 : 1];
-            memmove(vec[0] + at, vec[0] + at + 1, (n - at - 1) * sizeof(int));
-            vec[1]--;
+        const unsigned dogs = dog_choices(ge, slot);
+        for (int c : { CLASS_WOODSMAN, CLASS_DOG + 3, CLASS_DOG + 2, CLASS_DOG + 1, CLASS_DOG, CLASS_CUSTOM, CLASS_OBSERVER }) {   // each dog goes in right after the Houndmaster, so this is back to front
+            const bool want = is_dog_class(c) ? (dogs >> (c & 3) & 1) != 0 : c >= CLASS_CUSTOM ? cus_offered(c) : g_woodsmanOn && !g_cfgVanilla;
+            int at = -1;
+            n = (int)(vec[1] - vec[0]);
+            for (int i = 0; i < n; i++) if (vec[0][i] == c) at = i;
+            if (want && at < 0) menu_add_class(vec, c);
+            else if (!want && at >= 0 && n > 1) {
+                if (cls == c) cls = vec[0][at > 0 ? at - 1 : 1];
+                memmove(vec[0] + at, vec[0] + at + 1, (n - at - 1) * sizeof(int));
+                vec[1]--;
+            }
         }
         n = (int)(vec[1] - vec[0]);
         for (int i = 0; i < n; i++) if (vec[0][i] == cls) { sel = (unsigned)i; break; }
@@ -22088,6 +22276,19 @@ static void chars_tick(uint8_t* client) {   // per frame: a few loads, and only 
 static uintptr_t g_spriteSetFrame = 0;
 static void* g_classSheet[2];   // the game's class_icons / class_text texture, remembered when swapped out
 static void __cdecl class_frame(uint8_t* spr, int which, int frame) {
+    float* tex0 = reinterpret_cast<float*>(spr + 0xb8);   // the sprite's four corners in its sheet (x, y, every 0x14 bytes)
+    const bool blank = tex0[0] == tex0[10] && tex0[1] == tex0[11];
+    if (is_dog_class(frame)) {
+        class_frame(spr, which, CLASS_BEASTMASTER);       // his icon, and no title: "(name)'s Dog" is drawn there (dog_draw_menu)
+        if (which) for (int i = 0; i < 4; i++) tex0[i * 5] = tex0[i * 5 + 1] = 0.f;
+        return;
+    }
+    if (frame == CLASS_CUSTOM || frame == CLASS_OBSERVER) {   // the base class's icon / none, and the name is drawn (cus_draw_title)
+        class_frame(spr, which, frame == CLASS_CUSTOM ? cus_icon_class() : CLASS_BEASTMASTER);
+        if (which || frame == CLASS_OBSERVER) for (int i = 0; i < 4; i++) tex0[i * 5] = tex0[i * 5 + 1] = 0.f;
+        return;
+    }
+    if (blank) *reinterpret_cast<int*>(spr + OFF_SPRITE_FRAME) = -1;   // after one of those: the sprite's own corners again
     void* tex = (frame == CLASS_WOODSMAN) ? mod_texture(which ? MODTEX_CLASS_TITLE : MODTEX_CLASS_ICON)
                                           : g_modTex[which ? MODTEX_CLASS_TITLE : MODTEX_CLASS_ICON];
     void*& cur = *reinterpret_cast<void**>(spr + OFF_SPRITE_TEXTURE);
@@ -22126,19 +22327,22 @@ __declspec(naked) static void stub_classTextFrame() {
 typedef void* (__fastcall *className_t)(void* ret, int cls);
 static className_t g_classNameTramp = nullptr;
 static void* __fastcall det_className(uint8_t* ret, int cls) {
-    if (cls != CLASS_WOODSMAN) return g_classNameTramp(ret, cls);
+    if (cls < CLASS_WOODSMAN || cls > CLASS_OBSERVER) return g_classNameTramp(ret, cls);
+    const char* name = cls == CLASS_WOODSMAN ? "Woodsman" : cls == CLASS_CUSTOM ? "Custom" : cls == CLASS_OBSERVER ? "Observer" : "Dog";
     *reinterpret_cast<uint32_t*>(ret + 0x10) = 0;      // empty std::string: size 0, capacity 15
     *reinterpret_cast<uint32_t*>(ret + 0x14) = 15;
     ret[0] = 0;
-    reinterpret_cast<strAssign_t>(g_base + RVA_STRING_ASSIGN)(ret, nullptr, "Woodsman", 8);
+    reinterpret_cast<strAssign_t>(g_base + RVA_STRING_ASSIGN)(ret, nullptr, name, strlen(name));
     return ret;
 }
-// The class number in edx / ecx / a stack slot -> the Houndmaster's, for functions that pick sprites.
+// The class number in edx / ecx / a stack slot (7, a dog's 8 to 11 or an observer's 13) -> the Houndmaster's, for functions that pick sprites.
 static uintptr_t g_gfxPrefixTramp = 0, g_portraitTramp = 0, g_loadSpritesTramp = 0, g_randPaletteTramp = 0;
 __declspec(naked) static void det_gfxPrefix() {      // edx = class
     __asm {
         cmp  edx, 7
-        jne  go
+        jb   go
+        cmp  edx, 13
+        ja   go
         mov  edx, 4
     go: jmp  dword ptr [g_gfxPrefixTramp]
     }
@@ -22146,7 +22350,9 @@ __declspec(naked) static void det_gfxPrefix() {      // edx = class
 __declspec(naked) static void det_portrait() {       // ecx = class
     __asm {
         cmp  ecx, 7
-        jne  go
+        jb   go
+        cmp  ecx, 13
+        ja   go
         mov  ecx, 4
     go: jmp  dword ptr [g_portraitTramp]
     }
@@ -22154,7 +22360,9 @@ __declspec(naked) static void det_portrait() {       // ecx = class
 __declspec(naked) static void det_loadSprites() {    // [esp+4] = class
     __asm {
         cmp  dword ptr [esp+4], 7
-        jne  go
+        jb   go
+        cmp  dword ptr [esp+4], 13
+        ja   go
         mov  dword ptr [esp+4], 4
     go: jmp  dword ptr [g_loadSpritesTramp]
     }
@@ -22162,7 +22370,9 @@ __declspec(naked) static void det_loadSprites() {    // [esp+4] = class
 __declspec(naked) static void det_randPalette() {    // [esp+8] = class
     __asm {
         cmp  dword ptr [esp+8], 7
-        jne  go
+        jb   go
+        cmp  dword ptr [esp+8], 13
+        ja   go
         mov  dword ptr [esp+8], 4
     go: jmp  dword ptr [g_randPaletteTramp]
     }
@@ -22174,7 +22384,9 @@ __declspec(naked) static void det_startAttrsClass() {
     __asm {
         mov  eax, dword ptr [ecx+0x34c]
         cmp  eax, 7
-        jne  go
+        jb   go
+        cmp  eax, 13                      // or a dog player or an observer (up to 13)
+        ja   go
         mov  eax, 4
     go: cmp  eax, 6
         jmp  dword ptr [g_attrsResume]      // lands on the stock `ja default` (flags kept)
@@ -22193,9 +22405,18 @@ __declspec(naked) static void det_startAttrsJoin() {
         jne  go
         mov  eax, dword ptr [ecx+0x7704]          // the base stats (str, dex, vit, ...)
         mov  dword ptr [eax+8], 4               // WOODSMAN_BASE_VITALITY
-    go: mov  eax, dword ptr [ebp+8]           // the stolen `mov eax,[ebp+8]; mov [eax+0x7fc],0`, but with
+    go: pushad
+        push ecx
+        call cus_attrs                         // a Custom character's stats
+        add  esp, 4
+        popad
+        mov  eax, dword ptr [ebp+8]           // the stolen `mov eax,[ebp+8]; mov [eax+0x7fc],0`, but with
         push edx                               // start_skill_points instead of 0 (Player::affinityPoints)
         mov  edx, dword ptr [g_startSkillPoints]
+        cmp  dword ptr [ecx+0x34c], 8         // CLASS_DOG: a dog has no trees to spend them on
+        jb   points
+        xor  edx, edx
+    points:
         mov  dword ptr [eax+0x7fc], edx
         pop  edx
         jmp  dword ptr [g_attrsJoinResume]
@@ -22225,6 +22446,9 @@ static void install_woodsman() {
            g_menuResetTramp != 0, g_classNameTramp != 0, g_gfxPrefixTramp != 0, g_portraitTramp != 0,
            g_loadSpritesTramp != 0, g_randPaletteTramp != 0, f1, f2, at != 0);
 }
+
+#include "dog_player.h"
+#include "custom_class.h"
 
 // Random-class wands can be created by ANY class branch (knight/rogue/... whose weapon we swapped to a
 // wand), not just the mage branch, so the mage byte-patch that zeroes charges doesn't reach them. When
@@ -22295,6 +22519,11 @@ static void __cdecl det_setStartingItems(void* spPtr, void* spCtrl) {
     g_ruleInStartKit = true;                       // challenge rule: start with weapons unequipped (det_useItemAt)
     g_setStartItemsTramp(spPtr, spCtrl);           // run the normal class loadout first
     // (the Woodsman's axe comes from the stock default case, patched from the club in install_woodsman_axe_kit)
+    if (spPtr && *reinterpret_cast<int*>(static_cast<uint8_t*>(spPtr) + 0x34c) >= CLASS_DOG) {   // a dog or an observer has nothing (as "no starting items", below)
+        g_ruleInStartKit = false;
+        reinterpret_cast<void (__fastcall*)(void*, void*)>(g_base + 0x00211fb0)(static_cast<uint8_t*>(spPtr) + OFF_PLAYER_INVENTORY, nullptr);
+        return;
+    }
     const bool randomChar = spPtr && *(reinterpret_cast<uint8_t*>(spPtr) + 0x350) != 0;
     if (g_cursedBomb && spPtr && !g_ruleNoStartItems) give_cursed_bomb(spPtr);
     // Random char with the Archery tree: add a bow + 30 arrows (in addition to the matched weapon).
@@ -22329,6 +22558,7 @@ static void __cdecl det_setStartingItems(void* spPtr, void* spCtrl) {
         unsigned odd = randomChar && (g_randWeaponMatch || g_randArcheryBow || g_randHealth || g_randomTreeCount != 4 || g_sayRollLobby || (g_chalUnmet[CS_MODDED] & UNMET_LOCAL)) ? ODD_ANY : 0;
         if (randomChar && (g_chalUnmet[CS_VANILLA] & UNMET_LOCAL)) odd |= ODD_VANILLA;   // Illiterate out of the pool
         for (int t = 26; randomChar && t <= 29; t++) if (has_affinity(spPtr, t)) odd |= ODD_VANILLA;   // the Woodsman's trees
+        if (cus_is(spPtr)) odd |= cus_edited(spPtr) ? ODD_ANY : ODD_VANILLA;           // hand-picked trees are fine for the modded ones, changed stats aren't
         chal_note_build(spPtr, odd);
     }
 }
@@ -22779,6 +23009,8 @@ static bool install_hook() {
     install_challenge_rules();      // the [challenges] restriction rules
     install_save_warn();            // the book in the lobby: a save brings its settings back
     install_ascetic_ask();          // Ascetic: Yes / No before worn gear breaks the vow
+    install_dog_player();           // a player as the Houndmaster's dog
+    install_custom_class();         // the Custom and Observer classes
     install_emoji_wheel();          // the Options menu's Emoji Wheel page
     install_more_buttons();         // Spell Binds: a button for each spell slot (its menu parts ride on the hooks above)
     // Random character skill-tree count: rewrite the hardcoded 4 in randomizeAffinities.
